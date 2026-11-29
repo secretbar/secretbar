@@ -99,8 +99,8 @@ struct ExpiringSecretsIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<[SecretEntity]> & ProvidesDialog {
         await Store.shared.refreshList()
         let list = Store.shared.expiring
-        return .result(value: list.map(SecretEntity.init),
-                       dialog: list.isEmpty ? "No secrets expire in the next 30 days" : "Expire within 30 days: \(list.count)")
+        let dialog: IntentDialog = list.isEmpty ? "No secrets expire in the next 30 days" : "Expire within 30 days: \(list.count)"
+        return .result(value: list.map(SecretEntity.init), dialog: dialog)
     }
 }
 
@@ -112,7 +112,8 @@ struct LockIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let ok = await Store.shared.lock(notify: false)
-        return .result(dialog: ok ? "Locked" : "Could not lock the store")
+        let dialog: IntentDialog = ok ? "Locked" : "Could not lock the store"
+        return .result(dialog: dialog)
     }
 }
 
