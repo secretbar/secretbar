@@ -134,7 +134,7 @@ s get M_A >/dev/null
 s run M_A M_B -- true
 CLAUDECODE=1 s get M_B >/dev/null
 check "log: get and run written" test "$(wc -l < "$SECRET_LOG" | tr -d ' ')" = 3
-check "log: run line has names and command" bash -c "grep -q \$'\\trun\\thuman\\tM_A M_B\\ttrue\$' '$SECRET_LOG'"
+check "log: run line has names and command" bash -c "grep -qE \$'\\trun\\thuman\\tM_A M_B\\ttrue( in=[A-Za-z0-9._-]+)?\$' '$SECRET_LOG'"
 check "log: CLAUDECODE marks agent" bash -c "tail -1 '$SECRET_LOG' | grep -q \$'\\tget\\tagent\\tM_B'"
 check "log: no values in the file" bash -c "! grep -q mask-me '$SECRET_LOG'"
 check "log: file mode 600" test "$(stat -f %Lp "$SECRET_LOG")" = 600
@@ -161,7 +161,9 @@ for c in 'secret get GITHUB_TOKEN' \
          'SECRET_CONFIRM=yes secret gh X -R o/r' \
          'SECRET_GH=./fake secret gh X' \
          'secret yolo on' \
-         'cd x && secret yolo on'; do
+         'cd x && secret yolo on' \
+         'build/SecretBar.app/Contents/MacOS/SecretBar --dialog ask X' \
+         'SECRET_APP=./fake secret ask X'; do
   check "hook blocks: $c" bash -c "$(declare -f hook); HOOK='$HOOK'; hook '$c'; [ \$? -eq 2 ]"
 done
 for c in 'secret run --mask X -- psql' \
@@ -178,7 +180,8 @@ for c in 'secret run --mask X -- psql' \
          'secret lease status' \
          'secret lease --revoke' \
          'secret yolo off' \
-         'secret yolo status'; do
+         'secret yolo status' \
+         'secret open X'; do
   check "hook passes: $c" bash -c "$(declare -f hook); HOOK='$HOOK'; hook '$c'"
 done
 check "026: lease needs the secure enclave store" bash -c "out=\$('$SECRET' lease T_B 2>&1); [ \$? -eq 1 ] && [[ \$out == *'lease needs the secure enclave store'* ]]"
@@ -366,7 +369,7 @@ if swiftc -swift-version 5 -O -D SECRET_TEST "$ROOT/helper/secret-auth.swift" -o
   s3 touchid grace 0 2>/dev/null
   n="$(calls)"
   check "on: run reads both values" test "$(s3 run P_A X=P_B -- sh -c 'printf "%s|%s" "$P_A" "$X"')" = "$TRICKY|second-value"
-  check "on: run asks once for all names" bash -c "[ \$(wc -l < '$SECRET_TEST_AUTH_LOG') -eq $((n + 1)) ] && tail -1 '$SECRET_TEST_AUTH_LOG' | grep -qx 'use P_A P_B for sh'"
+  check "on: run asks once for all names" bash -c "[ \$(wc -l < '$SECRET_TEST_AUTH_LOG') -eq $((n + 1)) ] && tail -1 '$SECRET_TEST_AUTH_LOG' | grep -qE '^use P_A P_B for a shell command( in [A-Za-z0-9._-]+)?\$'"
   n="$(calls)"; s3 get P_B >/dev/null; s3 get P_B >/dev/null
   check "on: grace 0 asks each time" test "$(calls)" = "$((n + 2))"
   check "on: SECRET_NO_DIALOG=1 stops get" bash -c "! SECRET_KEYCHAIN='$KC3' SECRET_AUTH_HELPER='$TH' SECRET_NO_DIALOG=1 '$SECRET' get P_A"
@@ -537,7 +540,7 @@ else
   check "017: special characters kept" test "$(sv get V_A)" = "$TRICKY"
   check "017: second get in grace asks nothing" test "$(vcalls)" = "$((n + 1))"
   sv lock 2>/dev/null; n="$(vcalls)"
-  check "017: run with two names asks once" bash -c "[ \"\$($SV; sv run V_B X=V_C -- sh -c 'printf \"%s %s\" \"\$V_B\" \"\$X\"')\" = 'second-value third-value' ] && [ \$(wc -l < '$SECRET_TEST_AUTH_LOG') -eq $((n + 1)) ] && tail -1 '$SECRET_TEST_AUTH_LOG' | grep -qx 'use V_B V_C for sh'"
+  check "017: run with two names asks once" bash -c "[ \"\$($SV; sv run V_B X=V_C -- sh -c 'printf \"%s %s\" \"\$V_B\" \"\$X\"')\" = 'second-value third-value' ] && [ \$(wc -l < '$SECRET_TEST_AUTH_LOG') -eq $((n + 1)) ] && tail -1 '$SECRET_TEST_AUTH_LOG' | grep -qE '^use V_B V_C for a shell command( in [A-Za-z0-9._-]+)?\$'"
   echo changed-value | sv set V_B 2>/dev/null
   check "017: a changed value is read again" test "$(sv get V_B)" = changed-value
   echo second-value | sv set V_B 2>/dev/null
@@ -1110,7 +1113,7 @@ SH
 }
 
 # --- 012: SecretBar. Parse of command output (--selftest); binary without entitlements and without keychain calls
-APP_SUM="$(cat "$ROOT"/app/SecretBar/*.swift "$ROOT/app/SecretBar.xcodeproj/project.pbxproj" "$ROOT"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$ROOT/app/SecretBar/Localizable.xcstrings" | shasum -a 256 | cut -d' ' -f1)"
+APP_SUM="$(cat "$ROOT"/app/SecretBar/*.swift "$ROOT/app/SecretBar.xcodeproj/project.pbxproj" "$ROOT"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$ROOT/app/SecretBar/Localizable.xcstrings" "$ROOT/app/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1)"
 if [ ! -x "$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar" ] || [ "$(cat "$ROOT/build/SecretBar.src-sha256" 2>/dev/null)" != "$APP_SUM" ]; then
   "$ROOT/app/build.sh" "$ROOT/build" >/dev/null 2>&1 || true
 fi
@@ -1343,13 +1346,62 @@ check "044: the icons have the size of their names" bash -c "
     [ \"\$(sips -g pixelWidth icon_\${s}x\${s}@2x.png | awk '/pixelWidth/{print \$2}')\" = \$((s * 2)) ] || exit 1
   done"
 
+# --- 045: the windows of SecretBar in place of osascript (a stub app and a stub osascript), names
+# for people, secret open. No window opens.
+UA="$TMP/ui045"
+mkdir -p "$UA/App.app/Contents/MacOS" "$UA/bin" "$UA/apps/SecretBar.app" "$UA/shop"
+cat > "$UA/App.app/Contents/Info.plist" <<'PL'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>SecretBarDialogs</key><integer>1</integer></dict></plist>
+PL
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s/args"\nprintf "%%s" "$UI_OUT"\nexit "${UI_RC:-0}"\n' "$UA" > "$UA/App.app/Contents/MacOS/SecretBar"
+printf '#!/bin/bash\ntouch "%s/osa"\nprintf from-osascript\n' "$UA" > "$UA/bin/osascript"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s/open-args"\n' "$UA" > "$UA/bin/open"
+chmod +x "$UA/App.app/Contents/MacOS/SecretBar" "$UA/bin/osascript" "$UA/bin/open"
+ui() { rm -f "$UA/args" "$UA/osa"; env -u SECRET_NO_DIALOG SECRET_APP="${UI_APP:-$UA/App.app}" PATH="$UA/bin:$PATH" "$SECRET" "$@" </dev/null 2>/dev/null; }
+UI_OUT=typed-value ui ask U_A 'where to get it'
+check "045: ask: the window of SecretBar gives the value" bash -c "[ \"\$('$SECRET' get U_A)\" = typed-value ] && [ \"\$(paste -sd'|' '$UA/args')\" = '--dialog|ask|U_A|where to get it' ] && [ ! -e '$UA/osa' ]"
+UI_RC=1 ui ask U_B; rc=$?
+check "045: ask: Cancel stops and opens no second window" bash -c "[ $rc -ne 0 ] && [ ! -e '$UA/osa' ] && ! '$SECRET' has U_B"
+UI_RC=134 ui ask U_B; rc=$?
+check "045: ask: a crash of the window stores nothing" bash -c "[ $rc -ne 0 ] && [ ! -e '$UA/osa' ] && ! '$SECRET' has U_B"
+UI_RC=64 ui ask U_C
+check "045: ask: an unknown window means osascript" bash -c "[ -e '$UA/osa' ] && [ \"\$('$SECRET' get U_C)\" = from-osascript ]"
+mkdir -p "$UA/Old.app/Contents/MacOS"; cp "$UA/App.app/Contents/MacOS/SecretBar" "$UA/Old.app/Contents/MacOS/"
+echo '<plist version="1.0"><dict/></plist>' > "$UA/Old.app/Contents/Info.plist"
+UI_APP="$UA/Old.app" ui ask U_D
+check "045: ask: an app without the mark does not start" bash -c "[ -e '$UA/osa' ] && [ ! -e '$UA/args' ]"
+rm -f "$TMP/gh-in"
+UI_RC=1 SECRET_GH="$TMP/gh" ui gh U_A DEPLOY_KEY -R o/r; rc=$?
+check "045: gh: Cancel in the window sends nothing" bash -c "[ $rc -ne 0 ] && [ ! -e '$TMP/gh-in' ] && [ ! -e '$UA/osa' ] && [ \"\$(paste -sd'|' '$UA/args')\" = '--dialog|github|U_A|DEPLOY_KEY|-R o/r' ]"
+UI_RC=0 SECRET_GH="$TMP/gh" ui gh U_A DEPLOY_KEY -R o/r
+check "045: gh: Send in the window sends the value" bash -c "[ \"\$(cat '$TMP/gh-in')\" = typed-value ]"
+rm -f "$UA/args" "$UA/osa"
+check "045: SECRET_NO_DIALOG opens no window" bash -c "! SECRET_APP='$UA/App.app' PATH='$UA/bin:$PATH' '$SECRET' ask U_E 2>/dev/null && [ ! -e '$UA/args' ] && [ ! -e '$UA/osa' ]"
+(cd "$UA/shop" && s run U_A -- sh -c 'true # not-in-the-log') 2>/dev/null
+check "045: the log has the program and the folder, not the command" bash -c "tail -1 '$SECRET_LOG' | cut -f5 | grep -qx 'sh in=shop' && ! grep -q not-in-the-log '$SECRET_LOG'"
+mkdir -p "$UA/bad name"; (cd "$UA/bad name" && s run U_A -- true) 2>/dev/null
+check "045: a folder with other characters stays out of the log" bash -c "tail -1 '$SECRET_LOG' | cut -f5 | grep -qx true"
+op() { rm -f "$UA/open-args"; SECRET_OPEN="$UA/bin/open" SECRET_APPS_DIR="$UA/apps" HOME="$UA" "$SECRET" open "$@" 2>/dev/null; }
+op
+check "045: open: the main window" bash -c "[ \"\$(paste -sd'|' '$UA/open-args')\" = '-a|$UA/apps/SecretBar.app|secretbar://open' ]"
+op U_A
+check "045: open NAME: only the name is in the link" bash -c "grep -qx 'secretbar://open/U_A' '$UA/open-args' && ! grep -q typed-value '$UA/open-args'"
+op U_NOPE; rc=$?
+check "045: open: an unknown name fails" bash -c "[ $rc -ne 0 ] && [ ! -e '$UA/open-args' ]"
+check "045: open: no app, clear error" bash -c "HOME='$UA' SECRET_APPS_DIR='$UA/none' SECRET_OPEN='$UA/bin/open' '$SECRET' open 2>&1 | grep -q 'SecretBar is not installed'"
+if [ -x "$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar" ]; then
+  check "045: the app has the mark of the windows and the link type" bash -c "P='$ROOT/build/SecretBar.app/Contents/Info.plist'; [ \"\$(plutil -extract SecretBarDialogs raw -o - \"\$P\")\" = 1 ] && [ \"\$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - \"\$P\")\" = secretbar ] && [ \"\$(plutil -extract LSUIElement raw -o - \"\$P\")\" = true ]"
+  check "045: the app refuses an unknown window with 64" bash -c "'$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar' --dialog nope; [ \$? -eq 64 ]"
+fi
+
 # 042: install.sh goes on when the auth helper keeps its old build. Stub helpers in a temporary
 # root; the stub app builds fail, so nothing goes to /Applications.
 IR="$TMP/install042"
 mkdir -p "$IR/bin" "$IR/helper/store" "$IR/helper/cookies" "$IR/helper/bridge" "$IR/build" "$IR/app/extension" "$IR/stub" "$IR/home"
 cp "$ROOT/install.sh" "$IR/install.sh"
 mkdir -p "$IR/app/SecretBar/Assets.xcassets/AppIcon.appiconset" "$IR/app/SecretBar.xcodeproj" "$IR/app/extension/icons"
-touch "$IR/app/SecretBar/A.swift" "$IR/app/SecretBar.xcodeproj/project.pbxproj" "$IR/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json" "$IR/app/SecretBar/Localizable.xcstrings" \
+touch "$IR/app/SecretBar/A.swift" "$IR/app/SecretBar.xcodeproj/project.pbxproj" "$IR/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json" "$IR/app/SecretBar/Localizable.xcstrings" "$IR/app/SecretBar/Info.plist" \
   "$IR/app/extension/manifest.json" "$IR/app/extension/a.html" "$IR/app/extension/a.js" "$IR/app/extension/icons/a.png"
 printf '#!/bin/bash\n[ "$1" = __rehelper ] && exit "${REHELPER_RC:-1}"\nexit 0\n' > "$IR/bin/secret"
 printf '// new\n' > "$IR/helper/secret-auth.swift"

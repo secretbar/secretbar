@@ -41,6 +41,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // secretbar://open and secretbar://open/NAME from `secret open` (045). Any app or web page can
+    // open such a link, so it only shows a known secret. It copies and changes nothing.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let link = urls.compactMap(Parse.link).first else { return }
+        Task { @MainActor in
+            if Store.shared.secrets.isEmpty { await Store.shared.refreshList() }
+            let known = Store.shared.secrets.contains { $0.name == link.name }
+            Navigation.shared.select(known ? link.name : nil)
+        }
+    }
+
     // The Dock icon was clicked without a window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
         if !visible { Task { @MainActor in Navigation.shared.showMain() } }
@@ -64,14 +75,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// The start: the windows of the command and the self-test need no SwiftUI and no Store (045).
 @main
+enum Launch {
+    @MainActor
+    static func main() {
+        let args = CommandLine.arguments
+        if args.count > 1, args[1] == "--dialog" { exit(Dialog.run(Array(args.dropFirst(2)))) }
+        if args.contains("--selftest") { exit(SelfTest.run() ? 0 : 1) }
+        SecretBarApp.main()
+    }
+}
+
 struct SecretBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     private let store = Store.shared
-
-    init() {
-        if CommandLine.arguments.contains("--selftest") { exit(SelfTest.run() ? 0 : 1) }
-    }
 
     var body: some Scene {
         MenuBarExtra {

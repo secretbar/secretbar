@@ -125,6 +125,8 @@ meaning with the on-device model of macOS 27. Check the names that it gives in `
   paste a value somewhere, suggest `! secret copy NAME` or SecretBar (⌥⌘S).
 - Do NOT run `secret copy`, and do NOT run SecretBar actions through `shortcuts`. You can read
   the clipboard, so `secret copy` is for the user only. Under Claude Code it fails.
+- To show a secret to the user in SecretBar, run `secret open NAME`. It reads no value. Do NOT run
+  `SecretBar --dialog`: only the command `secret` opens these windows.
 - `secret log` shows which secrets were read, when, and by whom (`agent` or `human`).
 - If the keychain is locked, the command opens a password dialog for the user. Wait for it. Do NOT
   try to go around it.

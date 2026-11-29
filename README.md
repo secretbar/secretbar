@@ -280,6 +280,7 @@ the shell that runs `secret run` would expand it to empty too early.
 | `secret import [-p PREFIX] [-k] [FILE]` | `.env` values into the store, references into the file; `-k` keeps the file |
 | `secret export [-f] [--pass-stdin] FILE` | all secrets into one encrypted file |
 | `secret restore [-f] [--pass-stdin] FILE` | restore; `-f` replaces secrets that exist |
+| `secret open [NAME]` | open SecretBar, on the secret NAME if given. It reads no value |
 | `secret log [-n N] [NAME]` | the access log, the last N lines (default 20) |
 | `secret lease [--for DURATION] NAME... \| -e FILE` | Secure Enclave store: hold the named secrets for up to 24 hours (`30m`, `6h`; default 8h) after one Touch ID that names them. They stay readable while the screen is locked or the Mac sleeps; every other name fails at once with `not leased: NAME`. Meant for an agent that works while you are away |
 | `secret lease status` | the leased names and the end of each; no values, no Touch ID |

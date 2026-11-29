@@ -35,6 +35,34 @@ enum ActivityKind: Hashable {
     case touchID(result: String, detail: String)  // asked, confirmed, refused
 }
 
+// The detail field of the access log (045): "sh in=shop yolo lease=A,B". The program comes first.
+struct RunDetail: Equatable {
+    var program = ""
+    var folder = ""
+    var yolo = false
+    var lease = [String]()
+
+    init(_ detail: String) {
+        var rest = [Substring]()
+        for t in detail.split(separator: " ") {
+            if t == "yolo" { yolo = true }
+            else if t.hasPrefix("lease=") { lease = t.dropFirst(6).split(separator: ",").map(String.init) }
+            else if t.hasPrefix("in="), t.count > 3 { folder = String(t.dropFirst(3)) }
+            else { rest.append(t) }
+        }
+        program = rest.joined(separator: " ")
+    }
+
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "fish"]
+
+    // For the owner: "shell command in shop", not "sh".
+    var label: String {
+        let p = Self.shells.contains(program) ? String(localized: "shell command") : program
+        if p.isEmpty { return folder }
+        return folder.isEmpty ? p : String(localized: "\(p) in \(folder)")
+    }
+}
+
 struct ActivityEntry: Identifiable, Hashable {
     let id: String
     let time: Date?
@@ -92,6 +120,7 @@ enum Paths {
     }
     static let state = home + "/.local/state/secret"
     static var accessLog: String { state + "/access.log" }
+    static let storeDir = home + "/.local/share/secret"
     static var agentLog: String { state + "/agent.log" }
     static var mode: String { state + "/store" }
     // Where SecretBar looks for references secret:NAME in .env files: the setting projectsDir
@@ -237,6 +266,14 @@ enum Parse {
         return p.isEmpty || p.count > 40 ? other : p
     }
 
+    // secretbar://open or secretbar://open/NAME (045); nil: another link.
+    static func link(_ url: URL) -> (name: String?, Void)? {
+        guard url.scheme?.lowercased() == "secretbar", url.host() == "open" else { return nil }
+        let name = String(url.path(percentEncoded: false).drop { $0 == "/" })
+        if name.isEmpty { return (nil, ()) }
+        return validName(name) ? (name, ()) : nil
+    }
+
     // References KEY=secret:NAME in the text of a dotenv file: (key, name).
     static func references(_ text: String) -> [(key: String, name: String)] {
         var out = [(key: String, name: String)]()
@@ -315,6 +352,7 @@ final class Store {
     @ObservationIgnored var visibleWindows = 0 { didSet { if visibleWindows > 0 { Task { await refreshStatus() } } } }
     let demo: Bool
     @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var watcher: Watcher?
     @ObservationIgnored private var known: Status?  // the last good status, for the notifications (043)
 
     // The result of the last action, for a few seconds (044).
@@ -328,6 +366,9 @@ final class Store {
     init(demo: Bool = false) {
         self.demo = demo
         if demo { loadDemo(); return }
+        watcher = Watcher(paths: [Paths.state, Paths.storeDir]) { [weak self] files in
+            Task { await self?.filesChanged(files) }
+        }
         Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .seconds(5))
@@ -399,6 +440,13 @@ final class Store {
         if tick % 120 == 0 { await healSpotlight() }  // every 10 minutes
     }
 
+    // The command changed the store or wrote to a log (045).
+    private func filesChanged(_ files: Set<String>) async {
+        refreshActivity()
+        await refreshStatus()
+        if !files.isDisjoint(with: ["vault", "store"]) { await refreshList() }
+    }
+
     func refreshAll() async {
         await refreshStatus()
         await refreshList()
@@ -409,10 +457,10 @@ final class Store {
     func refreshStatus() async {
         guard !demo else { return }
         storeOn = Paths.modeText == "vault"
-        guard storeOn else { problem = String(localized: "The Touch ID store is off: secret migrate"); return }
+        guard storeOn else { problem = String(localized: "The Secure Enclave store is off. Run: secret migrate --backup FILE"); return }
         let r = await runCommand(Paths.store, ["status"])
         guard r.ok, let s = Parse.status(r.out) else {
-            problem = String(localized: "The helper does not start. Run ./install.sh again.")
+            problem = String(localized: "The helper does not start. Run: \(Paths.root)/install.sh")
             status.grace = .off
             return
         }
@@ -757,6 +805,19 @@ enum SelfTest {
         check("activity: limit", Parse.activity(access: access, agent: agent, limit: 2).count == 2)
         check("project: prefix", Parse.project("etl-pilot: пароль") == "etl-pilot")
         check("project: none", Parse.project("GitHub token") == Parse.other)
+        check("detail: shell, folder and yolo", { let d = RunDetail("sh in=shop yolo"); return d.program == "sh" && d.folder == "shop" && d.yolo && d.lease.isEmpty }())
+        check("detail: leases", RunDetail("node lease=A_ONE,B_TWO").lease == ["A_ONE", "B_TWO"])
+        check("detail: an old line stays", RunDetail("psql").label == "psql" && RunDetail("").label.isEmpty)
+        check("detail: the shell has no technical name", !RunDetail("sh").label.isEmpty && RunDetail("sh").label != "sh" && RunDetail("sh in=shop").label.contains("shop"))
+        check("touch id: a shell command in a folder", ActivityEntry.describe("use A for a shell command in shop").contains(RunDetail("sh in=shop").label))
+        func link(_ s: String) -> (name: String?, Void)? { URL(string: s).flatMap(Parse.link) }
+        check("link: the window", link("secretbar://open") != nil && link("secretbar://open")?.name == nil)
+        check("link: a secret", link("secretbar://open/SHOP_DB_PASSWORD")?.name == "SHOP_DB_PASSWORD")
+        check("link: others are refused", link("secretbar://copy/A") == nil && link("https://open/A") == nil && link("secretbar://open/a%20b") == nil)
+        check("dialog: unknown kinds are refused", DialogRequest.parse([]) == nil && DialogRequest.parse(["get", "A"]) == nil
+              && DialogRequest.parse(["password"]) == nil && DialogRequest.parse(["ask", "A B"]) == nil && DialogRequest.parse(["github", "A"]) == nil)
+        check("dialog: ask has a hidden field and the name", { let r = DialogRequest.parse(["ask", "SHOP_KEY", "the text"]); return r?.input == true && r?.title.contains("SHOP_KEY") == true && r?.text == "the text" }())
+        check("dialog: github shows the target", { let r = DialogRequest.parse(["github", "SHOP_KEY", "DEPLOY", "-R o/r"]); return r?.input == false && r?.title.contains("SHOP_KEY") == true && r?.text.contains("DEPLOY") == true && r?.text.contains("-R o/r") == true }())
         let refs = Parse.references("A=secret:X_ONE\nB=plain\nexport C=secret:Y.two-3\n")
         check("references", refs.map(\.name) == ["X_ONE", "Y.two-3"])
         check("references: keys", refs.map(\.key) == ["A", "C"])
