@@ -12,11 +12,11 @@ notifications. All code that is not native must follow the Apple guidelines.
 ## Decisions
 
 - The SDK of macOS 27.2 has no new API in UserNotifications. The feature uses the full set of the
-  present API: categories, actions, threads, interruption levels and hidden previews.
+  present API: categories, actions, threads and hidden previews.
 - SecretBar asks for the permission before the first notification, not at launch. It does not ask
   for badges, because a menu bar app has no Dock badge.
-- Time Sensitive notifications need an entitlement. Principle III permits no entitlements, so the
-  levels are only `active` and `passive`.
+- Time Sensitive notifications need an entitlement. Principle III permits no entitlements. The
+  level stays `active`, because `passive` can show no banner.
 - A notification has names only. With hidden previews, the system shows a general text.
 - An action can only reduce access: turn YOLO off or revoke the lease. No action copies a value
   or turns YOLO on.
