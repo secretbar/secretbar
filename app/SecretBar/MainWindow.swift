@@ -2,6 +2,7 @@
 // settings. Forms are sheets of this window, so the Touch ID window does not close them.
 import AppKit
 import SwiftUI
+import UserNotifications
 
 enum SidebarItem: Hashable {
     case all, expiring, project(String), activity, settings
@@ -635,6 +636,14 @@ struct SettingsView: View {
     @State private var exportURL: URL?
     @State private var pw1 = ""
     @State private var pw2 = ""
+    @AppStorage("notifyExpiry") private var notifyExpiry = true
+    @AppStorage("notifyAccess") private var notifyAccess = true
+    @State private var notificationsDenied = false
+
+    private func readPermission() async {
+        guard !store.demo else { return }
+        notificationsDenied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
 
     var body: some View {
         Form {
@@ -665,6 +674,27 @@ struct SettingsView: View {
                 Label("Search and Launch", systemImage: "magnifyingglass")
             } footer: {
                 Text("The Spotlight index gets only names and comments, never values. Turning it off erases the index.")
+            }
+
+            Section {
+                Toggle("Expiring secrets", isOn: $notifyExpiry)
+                    .onChange(of: notifyExpiry) { _, on in if !on { Notifier.shared.remove(.expiry) } }
+                Toggle("YOLO and agent leases", isOn: $notifyAccess)
+                    .onChange(of: notifyAccess) { _, on in
+                        if !on { Notifier.shared.remove(.yolo); Notifier.shared.remove(.lease) }
+                    }
+                if notificationsDenied {
+                    Label("Notifications are off for SecretBar in System Settings.", systemImage: "bell.slash")
+                }
+                Button("Open Notification Settings…") { Notifier.openSystemSettings() }
+            } header: {
+                Label("Notifications", systemImage: "bell")
+            } footer: {
+                Text("Notifications have names only, never values.")
+            }
+            .task { await readPermission() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await readPermission() }
             }
 
             Section {

@@ -7,7 +7,6 @@ import CoreSpotlight
 import Foundation
 import ServiceManagement
 import SwiftUI
-import UserNotifications
 
 // MARK: data
 
@@ -287,7 +286,8 @@ enum Parse {
 final class Store: ObservableObject {
     // A run with --spotlight-check, --spotlight-clear or --snapshot is a tool, not the app: no
     // commands, no index updates, else the check itself rebuilds the index it checks (016).
-    static let shared = Store(demo: CommandLine.arguments.contains { $0.hasPrefix("--spotlight-") || $0 == "--snapshot" })
+    nonisolated static let isTool = CommandLine.arguments.contains { $0.hasPrefix("--spotlight-") || $0 == "--snapshot" }
+    static let shared = Store(demo: isTool)
 
     @Published var secrets: [Secret] = []
     @Published var status = Status()
@@ -313,6 +313,7 @@ final class Store: ObservableObject {
     let demo: Bool
     private var timer: Timer?
     private var tick = 0
+    private var known: Status?  // the last good status, for the notifications (043)
 
     struct Toast: Identifiable, Equatable {
         let id = UUID()
@@ -330,8 +331,7 @@ final class Store: ObservableObject {
         Task {
             await refreshAll()
             await healSpotlight()
-            await Notifier.requestAuthorization()
-            checkNotifications()
+            await checkNotifications()
         }
     }
 
@@ -381,7 +381,7 @@ final class Store: ObservableObject {
     private func poll() async {
         tick += 1
         if visibleWindows > 0 || tick % 6 == 0 { await refreshStatus() }
-        if tick % 720 == 0 { checkNotifications() }  // every hour
+        if tick % 720 == 0 { await checkNotifications() }  // every hour
         if tick % 120 == 0 { await healSpotlight() }  // every 10 minutes
     }
 
@@ -404,6 +404,10 @@ final class Store: ObservableObject {
         }
         problem = nil
         if s != status { status = s }
+        let events = AccessEvent.changes(from: known, to: s)
+        known = s
+        // not awaited: the permission question must not stop the poll
+        if !events.isEmpty { Task { await Notifier.shared.handle(events) } }
     }
 
     func refreshList() async {
@@ -607,18 +611,24 @@ final class Store: ObservableObject {
 
     // MARK: notifications
 
-    func checkNotifications() {
+    func checkNotifications() async {
         guard !demo else { return }
         let expired = secrets.filter { ($0.daysLeft() ?? 1) < 0 }
         let soon = secrets.filter { if let d = $0.daysLeft() { return d >= 0 && d <= 7 } else { return false } }
         if !expired.isEmpty {
-            Notifier.once(key: "expired", title: String(localized: "Expired secrets: \(expired.count)"),
-                          body: expired.prefix(4).map(\.name).joined(separator: ", "))
+            await Notifier.shared.daily(.expiry, key: "expired", title: String(localized: "Expired secrets: \(expired.count)"),
+                                        body: expired.prefix(4).map(\.name).joined(separator: ", "))
         } else if !soon.isEmpty {
-            Notifier.once(key: "soon", title: String(localized: "Secrets expire within 7 days: \(soon.count)"),
-                          body: soon.prefix(4).map(\.name).joined(separator: ", "))
+            await Notifier.shared.daily(.expiry, key: "soon", title: String(localized: "Secrets expire within 7 days: \(soon.count)"),
+                                        body: soon.prefix(4).map(\.name).joined(separator: ", "))
+        } else {
+            Notifier.shared.remove(.expiry)
         }
-        if problem != nil { Notifier.once(key: "problem", title: "SecretBar", body: problem ?? "") }
+        if let p = problem {
+            await Notifier.shared.daily(.problem, key: "problem", title: "SecretBar", body: p)
+        } else {
+            Notifier.shared.remove(.problem)
+        }
     }
 
     // MARK: demo (for --snapshot; no command runs)
@@ -649,27 +659,6 @@ final class Store: ObservableObject {
             ActivityEntry(id: "4", time: now.addingTimeInterval(-900), kind: .access(op: "copy", who: "human", names: "BILLING_API_TOKEN", detail: "")),
             ActivityEntry(id: "5", time: now.addingTimeInterval(-3600), kind: .access(op: "run", who: "agent", names: "ETL_FERNET_KEY", detail: "docker")),
         ]
-    }
-}
-
-// MARK: notifications
-
-enum Notifier {
-    static func requestAuthorization() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-    }
-
-    // One notification per key and day.
-    static func once(key: String, title: String, body: String) {
-        let today = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
-        let k = "notified." + key
-        guard UserDefaults.standard.double(forKey: k) < today else { return }
-        UserDefaults.standard.set(today, forKey: k)
-        let c = UNMutableNotificationContent()
-        c.title = title
-        c.body = body
-        c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: k, content: c, trigger: nil))
     }
 }
 
@@ -713,6 +702,18 @@ enum SelfTest {
         check("status: yolo", Parse.status("ok off grace=1800 yolo=3")?.yolo == 3)
         check("status: lease and yolo", Parse.status("ok off grace=1800 lease=1:1900000000 yolo=4") == Status(grace: .off, idle: 1800, lease: LeaseInfo(count: 1, end: 1900000000), yolo: 4))
         check("status: no yolo", Parse.status("ok off grace=1800")?.yolo == nil)
+        let yolo = Status(yolo: 3), lease = Status(lease: LeaseInfo(count: 2, end: 1900000000))
+        let longer = Status(lease: LeaseInfo(count: 2, end: 1900003600)), fewer = Status(lease: LeaseInfo(count: 1, end: 1900000000))
+        check("events: the first state only cleans up", AccessEvent.changes(from: nil, to: Status()) == [.yoloOff, .leaseEnded])
+        check("events: the first state with yolo posts nothing", AccessEvent.changes(from: nil, to: yolo) == [.leaseEnded])
+        check("events: yolo on", AccessEvent.changes(from: Status(), to: yolo) == [.yoloOn(3)])
+        check("events: yolo off", AccessEvent.changes(from: yolo, to: Status()) == [.yoloOff])
+        check("events: a new count of yolo is quiet", AccessEvent.changes(from: yolo, to: Status(yolo: 4)).isEmpty)
+        check("events: lease on", AccessEvent.changes(from: Status(), to: lease) == [.lease(LeaseInfo(count: 2, end: 1900000000))])
+        check("events: lease extended", AccessEvent.changes(from: lease, to: longer) == [.lease(LeaseInfo(count: 2, end: 1900003600))])
+        check("events: fewer leased names are quiet", AccessEvent.changes(from: lease, to: fewer).isEmpty)
+        check("events: lease ended", AccessEvent.changes(from: lease, to: Status()) == [.leaseEnded])
+        check("events: no change", AccessEvent.changes(from: yolo, to: yolo).isEmpty)
         let access = "2026-10-07T12:00:00Z\tget\thuman\tA\t-\n2026-10-07T12:01:00Z\trun\tagent\tA B\tsh\n"
         let agent = "2026-10-07T12:00:30Z pid=5 touch id asked: use A for sh\n2026-10-07T12:00:31Z pid=5 touch id confirmed after 0.7s\n2026-10-07T12:00:32Z pid=5 preload: 3 values\n"
         let a = Parse.activity(access: access, agent: agent, limit: 10)

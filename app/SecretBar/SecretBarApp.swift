@@ -7,6 +7,11 @@ import CoreSpotlight
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard !Store.isTool else { return }
+        Notifier.shared.start()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         if args.contains("--spotlight-check") {
