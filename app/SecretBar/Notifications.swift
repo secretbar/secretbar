@@ -103,7 +103,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         c.body = body
         c.categoryIdentifier = notice.rawValue
         c.threadIdentifier = notice.rawValue
-        c.interruptionLevel = sound ? .active : .passive
         if sound { c.sound = .default }
         do { try await center.add(UNNotificationRequest(identifier: notice.rawValue, content: c, trigger: nil)) } catch { return false }
         return true
