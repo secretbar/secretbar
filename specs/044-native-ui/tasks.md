@@ -1,0 +1,17 @@
+# Tasks: Native interface
+
+**Input**: `specs/044-native-ui/` (spec.md, plan.md)
+
+<!-- STE deviation: spec-kit task lines keep the file, the action and the conditions in one item. -->
+
+- [x] T001 `Model.swift`: Observation, system feedback (FR-004)
+- [x] T002 `Views.swift`: the search field, the picker, the row and the menu window (FR-001, FR-002)
+- [x] T003 `QuickPanel.swift`: the panel with Liquid Glass and the fallback, no HUD (FR-001)
+- [x] T004 `MainWindow.swift`: three columns, the system search and forms (FR-001, FR-002)
+- [x] T005 `Settings.swift` and the project file: the settings scene (FR-003)
+- [x] T006 `SecretBarApp.swift`: the menu commands, the Dock icon while a window is open
+- [x] T007 `Intents.swift`: copy a reference, find expiring secrets, lock
+- [x] T008 `Localizable.xcstrings`: new strings with seven translations, no strings without a use (FR-006)
+- [x] T009 `tests/run.sh`: the checks of the sources (FR-005). All tests pass
+- [ ] T010 CI on macOS 15 and macOS 26 (FR-007)
+- [ ] T011 Manual check: the menu, the quick search, the settings, the menu commands, the keyboard, VoiceOver
