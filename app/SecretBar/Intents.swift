@@ -73,7 +73,50 @@ struct CopySecretIntent: AppIntent {
     }
 }
 
-// Opens SecretBar on the card of the secret: the action for a Spotlight result.
+// Copies secret:NAME for a .env file. It reads no value, so there is no Touch ID (044).
+struct CopyReferenceIntent: AppIntent {
+    static var title: LocalizedStringResource = "Copy Secret Reference"
+    static var description = IntentDescription("Copies the reference secret:NAME for a .env file. It does not read the value.")
+
+    @Parameter(title: "Secret")
+    var secret: SecretEntity
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        Store.shared.copyReference(secret.id, notify: false)
+        return .result(value: "secret:\(secret.id)", dialog: "Reference secret:\(secret.id) copied")
+    }
+}
+
+// Names and comments of the secrets that expired or expire in 30 days (044).
+struct ExpiringSecretsIntent: AppIntent {
+    static var title: LocalizedStringResource = "Find Expiring Secrets"
+    static var description = IntentDescription("Finds the secrets that expired or expire within 30 days. It gives names and comments, never values.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<[SecretEntity]> & ProvidesDialog {
+        await Store.shared.refreshList()
+        let list = Store.shared.expiring
+        return .result(value: list.map(SecretEntity.init),
+                       dialog: list.isEmpty ? "No secrets expire in the next 30 days" : "Expire within 30 days: \(list.count)")
+    }
+}
+
+// Ends the grace, the leases and YOLO: it only reduces access (044).
+struct LockIntent: AppIntent {
+    static var title: LocalizedStringResource = "Lock SecretBar"
+    static var description = IntentDescription("Locks the store. The next read asks for Touch ID. Agent leases and YOLO end.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let ok = await Store.shared.lock(notify: false)
+        return .result(dialog: ok ? "Locked" : "Could not lock the store")
+    }
+}
+
+// Opens SecretBar on the details of the secret: the action for a Spotlight result.
 struct OpenSecretIntent: OpenIntent {
     static var title: LocalizedStringResource = "Open in SecretBar"
 
@@ -143,5 +186,15 @@ struct SecretShortcuts: AppShortcutsProvider {
                               "Skopiuj sekret w \(.applicationName)"],
                     shortTitle: "Copy Secret",
                     systemImageName: "key.fill")
+        AppShortcut(intent: LockIntent(),
+                    phrases: ["Lock \(.applicationName)",
+                              "Заблокировать \(.applicationName)",
+                              "Sperre \(.applicationName)",
+                              "Verrouiller \(.applicationName)",
+                              "Bloquear \(.applicationName)",
+                              "Blocca \(.applicationName)",
+                              "Zablokuj \(.applicationName)"],
+                    shortTitle: "Lock SecretBar",
+                    systemImageName: "lock.fill")
     }
 }

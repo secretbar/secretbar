@@ -1,292 +1,312 @@
-// Shared pieces (badges, status pill, toast) and the window of the menu bar icon: the state of
-// grace, a quick search with copy, a way into the main window (014).
+// Shared pieces (the system search field, the picker, the row of a secret) and the window of the
+// menu bar icon (014). System controls and text styles only (044).
 import AppKit
 import SwiftUI
 
 // MARK: shared
 
-// A colored square with two letters of the project; the color comes from the name, so a project
-// keeps it everywhere.
-struct ProjectBadge: View {
-    let project: String
-    var size: CGFloat = 28
-
-    private static let palette: [[Color]] = [
-        [.indigo, .blue], [.teal, .cyan], [.orange, .pink], [.purple, .indigo], [.green, .teal],
-        [.pink, .purple], [.blue, .cyan], [.brown, .orange], [.mint, .green], [.red, .orange],
-    ]
-
-    private var colors: [Color] {
-        let h = project.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) }
-        return Self.palette[abs(h) % Self.palette.count]
-    }
-
-    private var letters: String {
-        if project == Parse.other { return "•" }
-        let parts = project.split(whereSeparator: { "- _".contains($0) })
-        let l = parts.count > 1 ? String(parts[0].prefix(1)) + String(parts[1].prefix(1)) : String(project.prefix(2))
-        return l.uppercased()
-    }
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .frame(width: size, height: size)
-            .overlay(Text(letters).font(.system(size: size * 0.38, weight: .bold, design: .rounded)).foregroundStyle(.white))
-            .shadow(color: colors[0].opacity(0.25), radius: size * 0.08, y: size * 0.04)
-    }
-}
-
-struct ExpiryBadge: View {
+// The time to the expiry date. The symbol and the text give the state, not only the color.
+struct ExpiryLabel: View {
     let secret: Secret
-    var inverted = false
     var body: some View {
         if let d = secret.daysLeft() {
-            let (text, color): (String, Color) = d < 0 ? (String(localized: "expired"), .red) : d <= 30 ? (String(localized: "\(d) d"), .orange) : (secret.expiry, .secondary)
-            Text(text)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(inverted ? Color.white : color)
-                .padding(.horizontal, 7).padding(.vertical, 2.5)
-                .background(Capsule().fill(inverted ? Color.white.opacity(0.22) : color.opacity(0.13)))
-                .help("Expires: \(secret.expiry)")
+            Group {
+                if d < 0 {
+                    Label("expired", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                } else if d <= 30 {
+                    Label("\(d) d", systemImage: "clock").foregroundStyle(.orange)
+                } else {
+                    Text(secret.expiry).foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .help("Expires: \(secret.expiry)")
         }
     }
 }
 
-// Open or closed, with the time left.
-struct StatusPill: View {
-    @EnvironmentObject var store: Store
+struct SecretRow: View {
+    let secret: Secret
+    var hasRefs = false
+
     var body: some View {
-        let open = store.isOpen
-        HStack(spacing: 5) {
-            Image(systemName: open ? "lock.open.fill" : "lock.fill").font(.system(size: 10, weight: .bold))
-            if case .active(let left, _, _) = store.grace {
-                Text(Format.duration(left)).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
-            } else {
-                Text("closed").font(.system(size: 11, weight: .semibold))
+        HStack {
+            Label {
+                VStack(alignment: .leading) {
+                    Text(secret.name).monospaced().lineLimit(1).truncationMode(.middle)
+                    if !secret.comment.isEmpty {
+                        Text(secret.comment).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            } icon: {
+                Image(systemName: "key")
             }
+            Spacer()
+            if hasRefs {
+                Image(systemName: "link").font(.caption).foregroundStyle(.secondary)
+                    .help("Referenced in .env files").accessibilityLabel("Referenced in .env files")
+            }
+            ExpiryLabel(secret: secret)
         }
-        .foregroundStyle(open ? Color.green : Color.secondary)
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Capsule().fill((open ? Color.green : Color.secondary).opacity(0.13)))
-        .help(store.statusLine)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(store.statusLine)
+        .contentShape(Rectangle())
     }
 }
+
+// NSSearchField: `searchable` shows no field in a panel without a toolbar. The keys of the list
+// (↑ ↓ ↩ esc) come from its field editor, so the focus stays in the field.
+struct SearchField: NSViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+    var large = false
+    let onMove: (Int) -> Void
+    let onSubmit: (_ shift: Bool) -> Void
+    var onCancel: (() -> Void)?
+
+    final class Field: NSSearchField {
+        private var token: NSObjectProtocol?
+
+        // The menu bar window stays in memory: take the focus each time it opens.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
+            guard let w = window else { return }
+            token = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { _ = self?.window?.makeFirstResponder(self) }
+            }
+            DispatchQueue.main.async { [weak self] in _ = self?.window?.makeFirstResponder(self) }
+        }
+
+        deinit { if let t = token { NotificationCenter.default.removeObserver(t) } }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: SearchField
+        init(_ parent: SearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ note: Notification) {
+            if let f = note.object as? NSSearchField { parent.text = f.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                parent.onSubmit(Store.shiftDown)
+            case #selector(NSResponder.cancelOperation(_:)):
+                // the first esc clears the text as in each search field, the next one closes
+                guard parent.text.isEmpty, let cancel = parent.onCancel else { return false }
+                cancel()
+            default: return false
+            }
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let f = Field()
+        f.delegate = context.coordinator
+        f.placeholderString = prompt
+        f.setAccessibilityLabel(prompt)
+        f.sendsSearchStringImmediately = true
+        f.controlSize = .large
+        #if compiler(>=6.2)
+        if large, #available(macOS 26.0, *) { f.controlSize = .extraLarge }
+        #endif
+        f.font = .preferredFont(forTextStyle: large ? .title2 : .body)
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return f
+    }
+
+    func updateNSView(_ f: Field, context: Context) {
+        context.coordinator.parent = self
+        if f.stringValue != text { f.stringValue = text }
+    }
+}
+
+// The search and the list of the menu window and of the quick search. ↩ or a click copies the
+// reference, ⇧↩ or a ⇧-click copies the value (025).
+struct SecretPicker: View {
+    @Environment(Store.self) private var store
+    @Binding var query: String
+    var large = false
+    let onPick: (_ name: String, _ value: Bool) -> Void
+    let onCreate: (_ name: String) -> Void
+    var onOpen: (String) -> Void
+    var onCancel: (() -> Void)?
+    @State private var selection: String?
+
+    private var results: [Secret] { store.filter(query) }
+
+    var body: some View {
+        let results = results
+        VStack(spacing: 0) {
+            SearchField(text: $query, prompt: String(localized: "Search by name and comment"), large: large,
+                        onMove: move, onSubmit: submit, onCancel: onCancel)
+                .padding([.horizontal, .bottom])
+            if results.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing Found", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Search looks at the name and the comment, in any keyboard layout")
+                } actions: {
+                    if let n = Parse.suggestedName(query) { Button("Create \(n)") { onCreate(n) } }
+                }
+            } else {
+                ScrollViewReader { proxy in
+                    List(results, selection: $selection) { s in
+                        Button { onPick(s.name, Store.shiftDown) } label: { SecretRow(secret: s) }
+                            .buttonStyle(.plain)
+                            .help("Click copies the reference, ⇧-click the value")
+                            .accessibilityHint("Copy the reference")
+                            .contextMenu {
+                                Button("Copy Reference secret:\(s.name)") { onPick(s.name, false) }
+                                Button("Copy Value") { onPick(s.name, true) }
+                                Button("Open in SecretBar") { onOpen(s.name) }
+                            }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: selection) { _, s in if let s { proxy.scrollTo(s) } }
+                }
+            }
+        }
+        .onAppear { selection = results.first?.name }
+        .onChange(of: query) { selection = self.results.first?.name }
+        .onChange(of: store.secrets) {
+            if !self.results.contains(where: { $0.name == selection }) { selection = self.results.first?.name }
+        }
+    }
+
+    private func move(_ step: Int) {
+        let r = results
+        guard !r.isEmpty else { return }
+        let i = r.firstIndex { $0.name == selection } ?? (step > 0 ? -1 : r.count)
+        selection = r[min(max(i + step, 0), r.count - 1)].name
+    }
+
+    private func submit(_ value: Bool) {
+        let r = results
+        if let s = r.first(where: { $0.name == selection }) ?? r.first { onPick(s.name, value) }
+        else if let n = Parse.suggestedName(query) { onCreate(n) }
+    }
+}
+
+// MARK: menu bar window
 
 // The active agent lease (026): the count of names and the end time, with a button to end it.
 struct LeaseRow: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     var body: some View {
         if let lease = store.status.lease {
-            HStack(spacing: 8) {
-                Image(systemName: "key.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.blue)
-                Text("Leased names: \(lease.count) · until \(lease.endDate.formatted(date: .omitted, time: .shortened))")
-                    .font(.system(size: 11, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 0)
+            LabeledContent {
                 Button("Revoke lease") { Task { await store.revokeLease() } }
-                    .controlSize(.small).buttonStyle(.bordered)
+            } label: {
+                Label("Leased names: \(lease.count) · until \(lease.endDate.formatted(date: .omitted, time: .shortened))", systemImage: "key.fill")
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.blue.opacity(0.1)))
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
         }
     }
 }
 
 // YOLO (041): one switch. On: one Touch ID, then agents read every secret with no question.
 struct YoloRow: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     var body: some View {
-        let on = store.status.yolo != nil
-        HStack(spacing: 8) {
-            Image(systemName: on ? "bolt.fill" : "bolt.slash").font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(on ? Color.red : Color.secondary)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("YOLO").font(.system(size: 11, weight: .semibold))
-                if let n = store.status.yolo {
-                    Text("YOLO on: \(n) secrets, no Touch ID for agents").font(.system(size: 10)).foregroundStyle(.red).lineLimit(1)
-                } else {
-                    Text("Off: each read asks for Touch ID").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+        let count = store.status.yolo
+        Toggle(isOn: Binding(get: { count != nil }, set: { v in Task { await store.setYolo(v) } })) {
+            Label {
+                VStack(alignment: .leading) {
+                    Text("YOLO")
+                    Group {
+                        if let n = count {
+                            Text("YOLO on: \(n) secrets, no Touch ID for agents").foregroundStyle(.red)
+                        } else {
+                            Text("Off: each read asks for Touch ID").foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.caption)
                 }
+            } icon: {
+                Image(systemName: count == nil ? "bolt.slash" : "bolt.fill")
+                    .foregroundStyle(count == nil ? Color.secondary : Color.red)
             }
-            Spacer(minLength: 0)
-            Toggle("YOLO", isOn: Binding(get: { on }, set: { v in Task { await store.setYolo(v) } }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(.red)
-                .disabled(store.busy != nil || !store.storeOn)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .help(String(localized: "One Touch ID, then agents read every secret with no question until YOLO is off"))
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? Color.red.opacity(0.12) : Color.primary.opacity(0.04)))
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .toggleStyle(.switch).controlSize(.small)
+        .disabled(store.busy != nil || !store.storeOn)
+        .help("One Touch ID, then agents read every secret with no question until YOLO is off")
     }
 }
-
-struct ToastView: View {
-    let toast: Store.Toast
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: toast.symbol).foregroundStyle(toast.error ? .red : .green).symbolRenderingMode(.hierarchical)
-            Text(toast.text).font(.system(size: 11.5, weight: .medium)).lineLimit(2)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
-        .padding(.horizontal, 16)
-    }
-}
-
-// MARK: menu bar window
 
 struct MenuBarView: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     @State private var query = ""
-    @FocusState private var focused: Bool
-
-    private var results: [Secret] { store.filter(query) }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: store.isOpen ? [.green, .mint] : [.indigo, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 34, height: 34)
-                    Image(systemName: store.isOpen ? "lock.open.fill" : "lock.fill")
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                        .contentTransition(.symbolEffect(.replace))
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("SecretBar").font(.headline)
+                    Text(store.subtitle).font(.subheadline).lineLimit(2)
+                        .foregroundStyle(store.problem != nil || store.feedback?.error == true ? Color.red : Color.secondary)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("SecretBar").font(.system(size: 14, weight: .semibold))
-                    Text(store.statusLine).font(.system(size: 11)).foregroundStyle(store.problem == nil ? Color.secondary : Color.orange).lineLimit(2)
-                }
-                Spacer(minLength: 0)
+                Spacer()
                 if store.busy != nil { ProgressView().controlSize(.small) }
                 if store.isOpen {
-                    Button { Task { await store.lock() } } label: { Image(systemName: "lock.fill") }
-                        .buttonStyle(.borderless).help("Lock now")
+                    Button("Lock Now", systemImage: "lock") { Task { await store.lock() } }.help("Lock now")
                 }
-                Button { Navigation.shared.newSecret(name: Parse.suggestedName(query) ?? "") } label: {
-                    Image(systemName: "plus").font(.system(size: 13, weight: .semibold))
-                }
-                .buttonStyle(.borderless).help("New secret (⌘N)").accessibilityLabel("New Secret")
-                .keyboardShortcut("n")
+                Button("New Secret", systemImage: "plus") { Navigation.shared.newSecret(name: Parse.suggestedName(query) ?? "") }
+                    .help("New secret (⌘N)").keyboardShortcut("n")
             }
-            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            .padding()
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Find: ↩ reference, ⇧↩ value", text: $query).textFieldStyle(.plain).focused($focused)
-                    .onKeyPress(keys: [.return]) { press in submit(value: press.modifiers.contains(.shift)); return .handled }
-                    .onSubmit { submit(value: Store.shiftDown) }
+            SecretPicker(query: $query) { name, value in
+                Task { await store.pick(name, value: value) }
+            } onCreate: {
+                Navigation.shared.newSecret(name: $0)
+            } onOpen: {
+                Navigation.shared.select($0)
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
-            .padding(.horizontal, 12)
-
-            LeaseRow()
-            YoloRow()
-
-            if store.expiredCount + store.soonCount > 0 {
-                Button { Navigation.shared.sidebar = .expiring; Navigation.shared.showMain() } label: {
-                    Label(store.expiredCount > 0 ? "Expired: \(store.expiredCount)" : "Expire within 30 days: \(store.soonCount)",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(store.expiredCount > 0 ? .red : .orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16).padding(.top, 8)
-            }
-
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    ForEach(results) { s in MenuRow(secret: s) }
-                    if results.isEmpty, let n = Parse.suggestedName(query) {
-                        Button { Navigation.shared.newSecret(name: n) } label: { Label("Create \(n)", systemImage: "plus") }
-                            .buttonStyle(.bordered).padding(.top, 16)
-                    }
-                }
-                .padding(.horizontal, 6).padding(.vertical, 6)
-            }
-            .frame(maxHeight: .infinity)
 
             Divider()
-            HStack(spacing: 6) {
-                Button { Navigation.shared.showMain() } label: {
-                    Label("Open SecretBar", systemImage: "macwindow")
+            VStack(alignment: .leading) {
+                LeaseRow()
+                YoloRow()
+                if store.expiredCount + store.soonCount > 0 {
+                    Button { Navigation.shared.show(.expiring) } label: {
+                        Label(store.expiredCount > 0 ? "Expired: \(store.expiredCount)" : "Expire within 30 days: \(store.soonCount)",
+                              systemImage: "exclamationmark.triangle.fill")
+                    }
+                    .buttonStyle(.link)
                 }
-                .keyboardShortcut("o")
+            }
+            .padding()
+
+            Divider()
+            HStack {
+                Button("Open SecretBar") { Navigation.shared.showMain() }.keyboardShortcut("o")
                 Spacer()
-                Hint(keys: "⌥⌘S", text: "quick search")
-                Menu {
-                    Button("New Secret…") { Navigation.shared.newSecret() }
+                Menu("More", systemImage: "ellipsis.circle") {
+                    Button("Quick Search") { QuickPanel.shared.show() }
                     Button("Refresh") { Task { await store.refreshAll() } }
-                    Button("Settings…") { Navigation.shared.sidebar = .settings; Navigation.shared.showMain() }
+                    Button("Settings…") { Navigation.shared.showSettings() }.keyboardShortcut(",")
                     Divider()
-                    Button("Quit SecretBar") { NSApp.terminate(nil) }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .accessibilityLabel("More")
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    Button("Quit SecretBar") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).labelStyle(.iconOnly).fixedSize()
             }
             .buttonStyle(.borderless)
-            .font(.system(size: 12))
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding()
         }
-        .frame(width: 380, height: 500)
-        .overlay(alignment: .bottom) {
-            if let t = store.toast { ToastView(toast: t).padding(.bottom, 50).transition(.move(edge: .bottom).combined(with: .opacity)) }
-        }
+        .frame(width: 380, height: 540)
         .onAppear {
             store.visibleWindows += 1
-            focused = true
             Task { await store.refreshList() }
         }
         .onDisappear { store.visibleWindows -= 1 }
-    }
-
-    private func submit(value: Bool) {
-        if let s = results.first { Task { await store.pick(s.name, value: value) } }
-        else if let n = Parse.suggestedName(query) { Navigation.shared.newSecret(name: n) }
-    }
-}
-
-struct MenuRow: View {
-    @EnvironmentObject var store: Store
-    let secret: Secret
-    @State private var hover = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ProjectBadge(project: secret.project, size: 24)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(secret.name).font(.system(size: 12, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                if !secret.comment.isEmpty {
-                    Text(secret.comment).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            ExpiryBadge(secret: secret)
-            Image(systemName: "link").font(.system(size: 11)).foregroundStyle(.secondary).opacity(hover ? 1 : 0)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hover ? Color.primary.opacity(0.07) : .clear))
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .onTapGesture { Task { await store.pick(secret.name, value: Store.shiftDown) } }
-        .help("Click copies the reference, ⇧-click the value")
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Copy the reference")
-        .accessibilityAction { store.copyReference(secret.name) }
-        .contextMenu {
-            Button("Copy Reference secret:\(secret.name)") { store.copyReference(secret.name) }
-            Button("Copy Value") { Task { await store.copy(secret.name) } }
-            Button("Open in SecretBar") { Navigation.shared.select(secret.name) }
-        }
     }
 }

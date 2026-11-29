@@ -8,7 +8,7 @@ import UserNotifications
 // One type of notification. The raw value is the category, the thread and the identifier, so a new
 // notification replaces the old one of its type.
 enum Notice: String, CaseIterable {
-    case expiry, yolo, lease, problem
+    case expiry, yolo, lease, problem, result
 
     enum Action: String {
         case yoloOff, revokeLease
@@ -19,7 +19,7 @@ enum Notice: String, CaseIterable {
         switch self {
         case .expiry: return "notifyExpiry"
         case .yolo, .lease: return "notifyAccess"
-        case .problem: return nil
+        case .problem, .result: return nil
         }
     }
 
@@ -32,7 +32,7 @@ enum Notice: String, CaseIterable {
         switch self {
         case .expiry: return .expiring
         case .yolo, .lease: return .activity
-        case .problem: return .all
+        case .problem, .result: return .all
         }
     }
 
@@ -116,6 +116,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if await post(notice, title: title, body: body) { UserDefaults.standard.set(today, forKey: k) }
     }
 
+    // The result of an action without a window: from the quick search, for example (044). It goes
+    // away when the clipboard is cleared.
+    private var resultTask: Task<Void, Never>?
+    func result(_ text: String, error: Bool) async {
+        resultTask?.cancel()
+        guard await post(.result, title: error ? String(localized: "The action did not complete") : "SecretBar", body: text, sound: error) else { return }
+        resultTask?.cancel()
+        resultTask = Task {
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled { remove(.result) }
+        }
+    }
+
     func remove(_ notice: Notice) {
         center.removePendingNotificationRequests(withIdentifiers: [notice.rawValue])
         center.removeDeliveredNotifications(withIdentifiers: [notice.rawValue])
@@ -177,8 +190,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     // The button of SecretBar in the system settings.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?) {
         Task { @MainActor in
-            Navigation.shared.sidebar = .settings
-            Navigation.shared.showMain()
+            Navigation.shared.showSettings()
         }
     }
 }

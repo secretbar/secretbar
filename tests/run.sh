@@ -1330,6 +1330,19 @@ else
   unset SECRET_BRIDGE_STATE SECRET_BRIDGE_PORT SECRET_BRIDGE_BIN
 fi
 
+# --- 044: system controls and text styles only; Observation in place of ObservableObject
+no_src() { ! grep -nE "$1" "$ROOT"/app/SecretBar/*.swift; }
+check "044: no fixed font sizes" no_src '\.system\(size:'
+check "044: no custom shapes, gradients or materials" no_src 'RoundedRectangle|Capsule\(|LinearGradient|ultraThinMaterial|regularMaterial|\.shadow\('
+check "044: no HUD and no toast" no_src 'HUDView|ToastView|onTapGesture'
+check "044: Observation in place of ObservableObject" no_src 'ObservableObject|EnvironmentObject|ObservedObject|@Published'
+check "044: the settings are a system scene" grep -qE '^        Settings \{' "$ROOT/app/SecretBar/SecretBarApp.swift"
+check "044: the icons have the size of their names" bash -c "
+  cd '$ROOT/app/SecretBar/Assets.xcassets/AppIcon.appiconset' && for s in 16 32 128 256 512; do
+    [ \"\$(sips -g pixelWidth icon_\${s}x\${s}.png | awk '/pixelWidth/{print \$2}')\" = \$s ] || exit 1
+    [ \"\$(sips -g pixelWidth icon_\${s}x\${s}@2x.png | awk '/pixelWidth/{print \$2}')\" = \$((s * 2)) ] || exit 1
+  done"
+
 # 042: install.sh goes on when the auth helper keeps its old build. Stub helpers in a temporary
 # root; the stub app builds fail, so nothing goes to /Applications.
 IR="$TMP/install042"

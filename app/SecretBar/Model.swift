@@ -3,8 +3,10 @@
 // 1.4.0, III): a value goes to the clipboard through `secret copy` (the helper marks it concealed)
 // and in through stdin of `secret set`.
 import AppIntents
+import AppKit
 import CoreSpotlight
 import Foundation
+import Observation
 import ServiceManagement
 import SwiftUI
 
@@ -283,25 +285,26 @@ enum Parse {
 // MARK: store
 
 @MainActor
-final class Store: ObservableObject {
+@Observable
+final class Store {
     // A run with --spotlight-check, --spotlight-clear or --snapshot is a tool, not the app: no
     // commands, no index updates, else the check itself rebuilds the index it checks (016).
-    nonisolated static let isTool = CommandLine.arguments.contains { $0.hasPrefix("--spotlight-") || $0 == "--snapshot" }
+    nonisolated static let isTool = CommandLine.arguments.contains { $0.hasPrefix("--spotlight-") || $0 == "--snapshot" || $0 == "--demo" }
     static let shared = Store(demo: isTool)
 
-    @Published var secrets: [Secret] = []
-    @Published var status = Status()
-    @Published var storeOn = true
-    @Published var activity: [ActivityEntry] = []
-    @Published var references: [String: [String]] = [:]  // NAME → .env files with secret:NAME
-    @Published var envKeys: [String: String] = [:]        // NAME → the key that holds secret:NAME
-    @Published var busy: String?
-    @Published var toast: Toast?
-    @Published var problem: String?
-    @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
-    @Published var hotKeyOK = true
+    var secrets: [Secret] = []
+    var status = Status()
+    var storeOn = true
+    var activity: [ActivityEntry] = []
+    var references: [String: [String]] = [:]  // NAME → .env files with secret:NAME
+    var envKeys: [String: String] = [:]        // NAME → the key that holds secret:NAME
+    var busy: String?
+    var feedback: Feedback?
+    var problem: String?
+    var launchAtLogin = SMAppService.mainApp.status == .enabled
+    var hotKeyOK = true
     // Names and comments of the secrets in the Spotlight index; values never go there.
-    @Published var spotlight = UserDefaults.standard.object(forKey: "spotlight") as? Bool ?? true {
+    var spotlight = UserDefaults.standard.object(forKey: "spotlight") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(spotlight, forKey: "spotlight")
             Task { await updateSpotlight() }
@@ -309,13 +312,13 @@ final class Store: ObservableObject {
     }
 
     // How many windows of the app are open: the poll is every 5 s with a window, every 30 s without.
-    var visibleWindows = 0 { didSet { if visibleWindows > 0 { Task { await refreshStatus() } } } }
+    @ObservationIgnored var visibleWindows = 0 { didSet { if visibleWindows > 0 { Task { await refreshStatus() } } } }
     let demo: Bool
-    private var timer: Timer?
-    private var tick = 0
-    private var known: Status?  // the last good status, for the notifications (043)
+    @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var known: Status?  // the last good status, for the notifications (043)
 
-    struct Toast: Identifiable, Equatable {
+    // The result of the last action, for a few seconds (044).
+    struct Feedback: Equatable {
         let id = UUID()
         let text: String
         let symbol: String
@@ -325,8 +328,12 @@ final class Store: ObservableObject {
     init(demo: Bool = false) {
         self.demo = demo
         if demo { loadDemo(); return }
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.poll() }
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                await self.poll()
+            }
         }
         Task {
             await refreshAll()
@@ -339,6 +346,9 @@ final class Store: ObservableObject {
 
     var grace: Grace { status.grace }
     var isOpen: Bool { if case .active = grace { return true } else { return false } }
+    var expiring: [Secret] {
+        secrets.filter { ($0.daysLeft() ?? 99) <= 30 }.sorted { ($0.daysLeft() ?? 0) < ($1.daysLeft() ?? 0) }
+    }
     var expiredCount: Int { secrets.filter { ($0.daysLeft() ?? 1) < 0 }.count }
     var soonCount: Int { secrets.filter { if let d = $0.daysLeft() { return d >= 0 && d <= 30 } else { return false } }.count }
     var needsAttention: Bool { problem != nil || expiredCount > 0 }
@@ -348,6 +358,7 @@ final class Store: ObservableObject {
     }
 
     var menuSymbol: String {
+        if let f = feedback { return f.error ? "exclamationmark.lock.fill" : "checkmark" }
         if needsAttention { return "lock.trianglebadge.exclamationmark.fill" }
         return isOpen ? "lock.open.fill" : "lock.fill"
     }
@@ -359,6 +370,9 @@ final class Store: ObservableObject {
         case .active(let left, _, _): return String(localized: "Open · \(Format.duration(left)) more without a question")
         }
     }
+
+    // The result of the last action, else the state: the subtitle of the windows.
+    var subtitle: String { feedback?.text ?? statusLine }
 
     // The name first, then the comment; then the same for the query in the other keyboard layout
     // (пшерги finds GITHUB, 015).
@@ -465,30 +479,51 @@ final class Store: ObservableObject {
 
     // MARK: actions
 
-    func show(_ text: String, symbol: String = "checkmark.circle.fill", error: Bool = false) {
-        let t = Toast(text: text, symbol: symbol, error: error)
-        withAnimation(.spring(duration: 0.3)) { toast = t }
-        HUD.shared.show(text: text, symbol: symbol, error: error)
+    // The menu bar icon and the subtitles show the result. An error in a window is an alert of this
+    // window. Without a window the result is a notification. `origin` is the window of the action:
+    // the Touch ID window takes the focus, so the caller reads it before the command runs.
+    func show(_ text: String, symbol: String = "checkmark.circle.fill", error: Bool = false, origin: NSWindow?, notify: Bool = true) {
+        let f = Feedback(text: text, symbol: symbol, error: error)
+        feedback = f
         Task {
             try? await Task.sleep(for: .seconds(error ? 5 : 3))
-            if toast == t { withAnimation(.easeOut) { toast = nil } }
+            if feedback == f { feedback = nil }
         }
+        guard !demo else { return }
+        if let w = origin, w.isVisible {
+            AccessibilityNotification.Announcement(text).post()
+            guard error, w.isSheet || w.styleMask.contains(.titled) else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "The action did not complete")
+            alert.informativeText = text
+            alert.beginSheetModal(for: w.attachedSheet ?? w, completionHandler: nil)
+        } else if notify {
+            Task { await Notifier.shared.result(text, error: error) }
+        }
+    }
+
+    func show(_ text: String, symbol: String = "checkmark.circle.fill", error: Bool = false) {
+        show(text, symbol: symbol, error: error, origin: NSApp.keyWindow)
     }
 
     @discardableResult
     private func perform(_ label: String, _ args: [String], input: Data? = nil, done: String, symbol: String = "checkmark.circle.fill",
                          refresh: Bool = true, via: String = "secretbar") async -> Bool {
+        // Shortcuts shows its own dialog with the result.
+        let origin = NSApp.keyWindow, notify = via != "shortcuts"
         busy = label
         defer { busy = nil }
         let r = await runCommand(Paths.secret, args, input: input, via: via)
         if r.ok {
-            show(done, symbol: symbol)
+            show(done, symbol: symbol, origin: origin, notify: notify)
             if refresh { await refreshList(); refreshReferences() }
             await refreshStatus()
             refreshActivity()
         } else {
             let m = r.message
-            show(m.contains("not confirmed") ? String(localized: "Touch ID not confirmed") : m.isEmpty ? String(localized: "Error") : m, symbol: "xmark.octagon.fill", error: true)
+            show(m.contains("not confirmed") ? String(localized: "Touch ID not confirmed") : m.isEmpty ? String(localized: "Error") : m,
+                 symbol: "xmark.octagon.fill", error: true, origin: origin, notify: notify)
         }
         return r.ok
     }
@@ -507,13 +542,16 @@ final class Store: ObservableObject {
         await perform("Lease", ["lease", "--revoke"], done: String(localized: "Lease revoked"), symbol: "lock.fill", refresh: false)
     }
 
-    func lock() async {
-        guard !demo else { return }
+    @discardableResult
+    func lock(notify: Bool = true) async -> Bool {
+        guard !demo else { return true }
+        let origin = NSApp.keyWindow
         busy = "Lock"
-        _ = await runCommand(Paths.store, ["lock"])
+        let r = await runCommand(Paths.store, ["lock"])
         busy = nil
         await refreshStatus()
-        show(String(localized: "Locked"), symbol: "lock.fill")
+        show(r.ok ? String(localized: "Locked") : r.message, symbol: "lock.fill", error: !r.ok, origin: origin, notify: notify)
+        return r.ok
     }
 
     // The value goes from the agent to the clipboard inside `secret copy`; the app never sees it.
@@ -530,11 +568,12 @@ final class Store: ObservableObject {
     }
     static var shiftDown: Bool { NSEvent.modifierFlags.contains(.shift) }
 
-    // saved: right after the add sheet (019), one toast for both facts.
-    func copyReference(_ name: String, saved: Bool = false) {
+    // saved: right after the add sheet (019), one message for both facts.
+    func copyReference(_ name: String, saved: Bool = false, notify: Bool = true) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("secret:\(name)", forType: .string)
-        show(saved ? String(localized: "\(name) saved · reference secret:\(name) copied") : String(localized: "Reference secret:\(name) copied"), symbol: "link")
+        show(saved ? String(localized: "\(name) saved · reference secret:\(name) copied") : String(localized: "Reference secret:\(name) copied"),
+             symbol: "link", origin: NSApp.keyWindow, notify: notify)
     }
 
     func add(name: String, comment: String, expiry: String, value: String) async -> Bool {
@@ -670,10 +709,6 @@ enum Format {
         if seconds >= 60 { return String(localized: "\(seconds / 60) min") }
         return String(localized: "\(seconds) s")
     }
-}
-
-extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 // MARK: selftest

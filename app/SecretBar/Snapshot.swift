@@ -10,13 +10,11 @@ enum Snapshot {
         let store = Store(demo: true)
         Navigation.shared.selection = "SHOP_DB_PASSWORD"
         let screens: [(String, AnyView, CGSize)] = [
-            ("menubar", AnyView(MenuBarView().environmentObject(store)), CGSize(width: 380, height: 500)),
-            ("quick", AnyView(QuickSearchView(close: {}).environmentObject(store).padding(30)), CGSize(width: 700, height: 480)),
-            ("main", AnyView(MainWindow().environmentObject(store)), CGSize(width: 1080, height: 680)),
-            ("activity", AnyView(ActivityView().environmentObject(store).frame(width: 640, height: 480)), CGSize(width: 640, height: 480)),
-            ("settings", AnyView(SettingsView().environmentObject(store).frame(width: 640, height: 760)), CGSize(width: 640, height: 760)),
-            ("editor", AnyView(EditorSheet(editing: nil).environmentObject(store)), CGSize(width: 480, height: 520)),
-            ("hud", AnyView(HUDView(text: String(localized: "BILLING_API_TOKEN copied · cleared in 30 s"), symbol: "doc.on.clipboard.fill", error: false).padding(20)), CGSize(width: 520, height: 110)),
+            ("menubar", AnyView(MenuBarView().environment(store)), CGSize(width: 380, height: 540)),
+            ("quick", AnyView(QuickSearchView(close: {}).environment(store)), CGSize(width: 640, height: 420)),
+            ("main", AnyView(MainWindow().environment(store)), CGSize(width: 1080, height: 680)),
+            ("settings", AnyView(SettingsView().environment(store)), CGSize(width: 520, height: 420)),
+            ("editor", AnyView(EditorSheet(editing: nil).environment(store)), CGSize(width: 480, height: 420)),
         ]
         // One theme per run (--theme dark|light), set before the first window: AppKit does not
         // redraw scroll views and forms when the appearance changes later.
@@ -26,21 +24,21 @@ enum Snapshot {
             render(view, size: size, dark: dark, to: "\(dir)/\(name)-\(dark ? "dark" : "light").png")
         }
         if !dark {
-            Navigation.shared.sidebar = .settings
-            render(AnyView(MainWindow().environmentObject(store)), size: CGSize(width: 1080, height: 680), dark: false, to: "\(dir)/main-settings-light.png")
+            Navigation.shared.sidebar = .activity
+            render(AnyView(MainWindow().environment(store)), size: CGSize(width: 1080, height: 680), dark: false, to: "\(dir)/main-activity-light.png")
         }
         // 041: the menu with YOLO on
         let yolo = Store(demo: true)
         yolo.status.yolo = yolo.secrets.count
-        render(AnyView(MenuBarView().environmentObject(yolo)), size: CGSize(width: 380, height: 500), dark: dark, to: "\(dir)/menubar-yolo-\(dark ? "dark" : "light").png")
+        render(AnyView(MenuBarView().environment(yolo)), size: CGSize(width: 380, height: 540), dark: dark, to: "\(dir)/menubar-yolo-\(dark ? "dark" : "light").png")
         // 015: an empty section (the search stays on top, no card) and a list of 300 secrets
         Navigation.shared.sidebar = .project("no-such-project")
-        render(AnyView(MainWindow().environmentObject(store)), size: CGSize(width: 1080, height: 680), dark: dark, to: "\(dir)/main-empty-\(dark ? "dark" : "light").png")
+        render(AnyView(MainWindow().environment(store)), size: CGSize(width: 1080, height: 680), dark: dark, to: "\(dir)/main-empty-\(dark ? "dark" : "light").png")
         let many = Store(demo: true)
         many.secrets = (0..<300).map { Secret(name: "PROJECT\($0 % 30)_SERVICE_TOKEN_\($0)", comment: "project\($0 % 30): service token number \($0)", expiry: $0 % 7 == 0 ? "2026-10-20" : "") }
         Navigation.shared.sidebar = .all
         Navigation.shared.selection = "PROJECT7_SERVICE_TOKEN_7"
-        render(AnyView(MainWindow().environmentObject(many)), size: CGSize(width: 1080, height: 680), dark: dark, to: "\(dir)/main-many-\(dark ? "dark" : "light").png")
+        render(AnyView(MainWindow().environment(many)), size: CGSize(width: 1080, height: 680), dark: dark, to: "\(dir)/main-many-\(dark ? "dark" : "light").png")
         print("snapshot: \(dir)")
     }
 
