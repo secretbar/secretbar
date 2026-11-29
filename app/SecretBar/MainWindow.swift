@@ -1,11 +1,10 @@
-// The main window (014): projects on the left, the list, the card of a secret; activity and
-// settings. Forms are sheets of this window, so the Touch ID window does not close them.
+// The main window (014, 044): the sidebar, the list and the details in three system columns. Forms
+// are sheets of this window, so the Touch ID window does not close them.
 import AppKit
 import SwiftUI
-import UserNotifications
 
 enum SidebarItem: Hashable {
-    case all, expiring, project(String), activity, settings
+    case all, expiring, project(String), activity
 }
 
 enum Sheet: Identifiable {
@@ -19,108 +18,139 @@ enum Sheet: Identifiable {
     }
 }
 
+// What the menu bar commands do in the front window.
+struct WindowActions {
+    let secret: Secret?
+    let find: () -> Void
+    let edit: (Secret) -> Void
+    let rename: (Secret) -> Void
+    let delete: (Secret) -> Void
+}
+
+extension FocusedValues {
+    @Entry var windowActions: WindowActions?
+}
+
 struct MainWindow: View {
-    @EnvironmentObject var store: Store
-    @ObservedObject var nav = Navigation.shared
+    @Environment(Store.self) private var store
     @State private var query = ""
     @State private var sheet: Sheet?
     @State private var deleting: Secret?
+    @State private var activityID: String?
+    @FocusState private var searchFocused: Bool
 
     private func takeAddRequest() {
-        guard nav.addPending else { return }
-        nav.addPending = false
+        guard Navigation.shared.addPending else { return }
+        Navigation.shared.addPending = false
         if sheet == nil { sheet = .add }
     }
 
     private func takeSearchRequest() {
-        guard let term = nav.searchPending else { return }
-        nav.searchPending = nil
+        guard let term = Navigation.shared.searchPending else { return }
+        Navigation.shared.searchPending = nil
         query = term
     }
 
-    private var listed: [Secret] {
+    private func listed(_ item: SidebarItem) -> [Secret] {
         let base: [Secret]
-        switch nav.sidebar {
+        switch item {
         case .all: base = store.secrets
-        case .expiring: base = store.secrets.filter { ($0.daysLeft() ?? 99) <= 30 }.sorted { ($0.daysLeft() ?? 0) < ($1.daysLeft() ?? 0) }
+        case .expiring: base = store.expiring
         case .project(let p): base = store.secrets.filter { $0.project == p }
-        default: base = []
+        case .activity: base = []
         }
         return store.filter(query, in: base)
     }
 
-    // The card shows only a secret of the current list (015).
-    private var selected: Secret? { listed.first { $0.name == nav.selection } }
+    private var events: [ActivityEntry] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return store.activity }
+        return store.activity.filter { $0.title.localizedStandardContains(q) || $0.subtitle.localizedStandardContains(q) }
+    }
 
-    private var emptyText: LocalizedStringKey {
-        switch nav.sidebar {
+    private func emptyText(_ item: SidebarItem) -> LocalizedStringKey {
+        switch item {
         case .expiring: return "No secrets expire in the next 30 days"
         case .project: return "No secrets in this project"
         default: return "No secrets yet. ⌘N adds one"
         }
     }
 
-    private func projectRow(_ name: String, _ count: Int) -> some View {
-        Label { Text(verbatim: name).lineLimit(1) } icon: { ProjectBadge(project: name, size: 16) }
-            .badge(count).tag(SidebarItem.project(name))
+    private func title(_ item: SidebarItem) -> String {
+        switch item {
+        case .all: return "SecretBar"
+        case .expiring: return String(localized: "Expiring")
+        case .project(let p): return p
+        case .activity: return String(localized: "Activity")
+        }
     }
 
     var body: some View {
+        @Bindable var nav = Navigation.shared
+        let secrets = listed(nav.sidebar)
+        // The details show only a secret of the current list (015).
+        let selected = secrets.first { $0.name == nav.selection }
         NavigationSplitView {
             List(selection: $nav.sidebar) {
                 Section("Secrets") {
-                    Label("All", systemImage: "key.fill").badge(store.secrets.count).tag(SidebarItem.all)
+                    Label("All", systemImage: "key").badge(store.secrets.count).tag(SidebarItem.all)
                     Label("Expiring", systemImage: "clock.badge.exclamationmark")
                         .badge(store.expiredCount + store.soonCount).tag(SidebarItem.expiring)
                 }
                 Section("Projects") {
-                    ForEach(store.projects, id: \.name) { p in projectRow(p.name, p.count) }
+                    ForEach(store.projects, id: \.name) { p in
+                        Label { Text(verbatim: p.name) } icon: { Image(systemName: "folder") }
+                            .badge(p.count).tag(SidebarItem.project(p.name))
+                    }
                 }
-                Section {
-                    Label("Activity", systemImage: "waveform.path.ecg").tag(SidebarItem.activity)
-                    Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
+                Section("Log") {
+                    Label("Activity", systemImage: "clock.arrow.circlepath").tag(SidebarItem.activity)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
-        } detail: {
-            switch nav.sidebar {
-            case .activity: ActivityView()
-            case .settings: SettingsView()
-            default:
-                HStack(spacing: 0) {
-                    SecretList(secrets: listed, query: $query, sheet: $sheet, deleting: $deleting, emptyText: emptyText)
-                        .frame(width: 340)
-                    Divider()
-                    Group {
-                        if let s = selected {
-                            SecretCard(secret: s, sheet: $sheet, deleting: $deleting).id(s.name)
-                        } else {
-                            ContentUnavailableView("Select a Secret", systemImage: "key.horizontal",
-                                                   description: Text("↩ copies the reference, ⇧↩ the value, ⌘N adds a secret"))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+        } content: {
+            Group {
+                if nav.sidebar == .activity {
+                    ActivityList(entries: events, selection: $activityID)
+                } else {
+                    SecretList(secrets: secrets, searching: !query.isEmpty, emptyText: emptyText(nav.sidebar),
+                               sheet: $sheet, deleting: $deleting)
                 }
+            }
+            .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 480)
+            .navigationTitle(title(nav.sidebar))
+            .navigationSubtitle(store.subtitle)
+        } detail: {
+            if nav.sidebar == .activity {
+                if let e = events.first(where: { $0.id == activityID }) {
+                    ActivityDetail(entry: e)
+                } else {
+                    ContentUnavailableView("Select an Event", systemImage: "clock.arrow.circlepath")
+                }
+            } else if let s = selected {
+                SecretDetail(secret: s, sheet: $sheet, deleting: $deleting).id(s.name)
+            } else {
+                ContentUnavailableView("Select a Secret", systemImage: "key",
+                                       description: Text("↩ copies the reference, ⇧↩ the value, ⌘N adds a secret"))
             }
         }
+        .searchable(text: $query, prompt: "Search")
+        .searchFocused($searchFocused)
         .toolbar {
-            ToolbarItem(placement: .navigation) { StatusPill() }
             ToolbarItemGroup(placement: .primaryAction) {
                 if store.busy != nil { ProgressView().controlSize(.small) }
-                if store.isOpen {
-                    Button { Task { await store.lock() } } label: { Label("Lock", systemImage: "lock.fill") }
-                        .help("Lock now (⌘L)").keyboardShortcut("l")
-                }
-                Button { Task { await store.refreshAll() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r")
-                Button { sheet = .add } label: { Label("New Secret", systemImage: "plus") }
-                    .help("New secret (⌘N)").keyboardShortcut("n")
+                Button(store.isOpen ? "Lock Now" : "Locked", systemImage: store.isOpen ? "lock.open" : "lock") { Task { await store.lock() } }
+                    .help(store.statusLine).disabled(!store.isOpen)
+                Button("New Secret", systemImage: "plus") { sheet = .add }
+                    .help("New secret (⌘N)")
             }
         }
-        .navigationTitle("SecretBar")
-        .onAppear(perform: takeAddRequest)
+        .focusedSceneValue(\.windowActions, WindowActions(
+            secret: nav.sidebar == .activity || sheet != nil ? nil : selected,
+            find: { searchFocused = true },
+            edit: { sheet = .edit($0) }, rename: { sheet = .rename($0) }, delete: { deleting = $0 }))
+        .onAppear { takeAddRequest(); takeSearchRequest() }
         .onChange(of: nav.addPending) { takeAddRequest() }
-        .onAppear(perform: takeSearchRequest)
         .onChange(of: nav.searchPending) { takeSearchRequest() }
         .sheet(item: $sheet) { s in
             switch s {
@@ -129,209 +159,179 @@ struct MainWindow: View {
             case .rename(let x): RenameSheet(secret: x)
             }
         }
-        .alert("Delete \(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+        .alert("Delete \(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { d in
             Button("Delete", role: .destructive) {
-                if let d = deleting { Task { if await store.delete(d) { nav.selection = nil } } }
+                Task { if await store.delete(d) { Navigation.shared.selection = nil } }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Only a backup can restore it. References secret:\(deleting?.name ?? "") will stop working.")
+        } message: { d in
+            Text("Only a backup can restore it. References secret:\(d.name) will stop working.")
         }
-        .overlay(alignment: .bottom) {
-            if let t = store.toast { ToastView(toast: t).padding(.bottom, 18).transition(.move(edge: .bottom).combined(with: .opacity)) }
-        }
-        .frame(minWidth: 900, minHeight: 560)
+        .frame(minWidth: 900, minHeight: 500)
         .onAppear { store.visibleWindows += 1; Task { await store.refreshAll() } }
         .onDisappear { store.visibleWindows -= 1 }
+    }
+}
+
+// MARK: menu commands
+
+struct SecretCommands: Commands {
+    @FocusedValue(\.windowActions) private var window
+    private var store: Store { .shared }
+
+    var body: some Commands {
+        let secret = window?.secret
+        CommandGroup(replacing: .newItem) {
+            Button("New Secret…") { Navigation.shared.newSecret() }.keyboardShortcut("n")
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Find") { window?.find() }.keyboardShortcut("f").disabled(window == nil)
+        }
+        SidebarCommands()
+        CommandGroup(after: .sidebar) {
+            Button("Refresh") { Task { await store.refreshAll() } }.keyboardShortcut("r")
+        }
+        CommandMenu("Secret") {
+            Button("Copy Value") { if let s = secret { Task { await store.copy(s.name) } } }
+                .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(secret == nil)
+            Button("Copy Reference") { if let s = secret { store.copyReference(s.name) } }
+                .keyboardShortcut("c", modifiers: [.command, .option]).disabled(secret == nil)
+            Divider()
+            Button("Edit…") { if let s = secret { window?.edit(s) } }.keyboardShortcut("e").disabled(secret == nil)
+            Button("Rename…") { if let s = secret { window?.rename(s) } }.disabled(secret == nil)
+            Button("Delete…") { if let s = secret { window?.delete(s) } }
+                .keyboardShortcut(.delete).disabled(secret == nil)
+            Divider()
+            Button("Quick Search") { QuickPanel.shared.toggle() }
+            Button("Lock Now") { Task { await store.lock() } }.keyboardShortcut("l").disabled(!store.isOpen)
+        }
     }
 }
 
 // MARK: list
 
 struct SecretList: View {
-    @EnvironmentObject var store: Store
-    @ObservedObject var nav = Navigation.shared
+    @Environment(Store.self) private var store
     let secrets: [Secret]
-    @Binding var query: String
+    let searching: Bool
+    let emptyText: LocalizedStringKey
     @Binding var sheet: Sheet?
     @Binding var deleting: Secret?
-    var emptyText: LocalizedStringKey = ""
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search", text: $query).textFieldStyle(.plain).focused($searchFocused)
-                    .accessibilityLabel("Search by name and comment")
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }.buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                }
+        @Bindable var nav = Navigation.shared
+        List(secrets, selection: $nav.selection) { s in
+            SecretRow(secret: s, hasRefs: !(store.references[s.name] ?? []).isEmpty)
+                .draggable("secret:\(s.name)")
+        }
+        .contextMenu(forSelectionType: String.self) { names in
+            if let s = secrets.first(where: { names.contains($0.name) }) {
+                SecretMenu(secret: s, sheet: $sheet, deleting: $deleting)
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
-            .padding(10)
-            .background { Button("") { searchFocused = true }.keyboardShortcut("f").hidden() }
-
+        } primaryAction: { names in
+            if let n = names.first { Task { await store.pick(n, value: Store.shiftDown) } }
+        }
+        .copyable(nav.selection.map { ["secret:\($0)"] } ?? [])
+        .onKeyPress(keys: [.return]) { press in
+            guard let n = nav.selection, secrets.contains(where: { $0.name == n }) else { return .ignored }
+            Task { await store.pick(n, value: press.modifiers.contains(.shift)) }
+            return .handled
+        }
+        .overlay {
             if secrets.isEmpty {
-                // fills the column, so the search field stays at the top (015)
-                Group {
-                    if query.isEmpty {
-                        ContentUnavailableView("Empty", systemImage: "tray", description: Text(emptyText))
-                    } else {
-                        ContentUnavailableView("Nothing Found", systemImage: "magnifyingglass",
-                                               description: Text("Search looks at the name and the comment, in any keyboard layout"))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(selection: $nav.selection) {
-                    ForEach(secrets) { s in
-                        ListRow(secret: s, hasRefs: !(store.references[s.name] ?? []).isEmpty).tag(s.name)
-                            .contextMenu { SecretMenu(secret: s, sheet: $sheet, deleting: $deleting) }
-                    }
-                }
-                .listStyle(.inset)
-                .onKeyPress(keys: [.return]) { press in
-                    guard let n = nav.selection else { return .ignored }
-                    Task { await store.pick(n, value: press.modifiers.contains(.shift)) }
-                    return .handled
+                if searching {
+                    ContentUnavailableView("Nothing Found", systemImage: "magnifyingglass",
+                                           description: Text("Search looks at the name and the comment, in any keyboard layout"))
+                } else {
+                    ContentUnavailableView("Empty", systemImage: "tray", description: Text(emptyText))
                 }
             }
         }
-    }
-}
-
-struct ListRow: View {
-    let secret: Secret
-    let hasRefs: Bool
-    var body: some View {
-        HStack(spacing: 10) {
-            ProjectBadge(project: secret.project, size: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(secret.name).font(.system(size: 12, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                Text(secret.comment.isEmpty ? String(localized: "no comment") : secret.comment)
-                    .font(.system(size: 11)).foregroundStyle(secret.comment.isEmpty ? .tertiary : .secondary).lineLimit(1)
-            }
-            Spacer(minLength: 2)
-            if hasRefs { Image(systemName: "link").font(.system(size: 9)).foregroundStyle(.tertiary).help("Referenced in .env files") }
-            ExpiryBadge(secret: secret)
-        }
-        .padding(.vertical, 3)
     }
 }
 
 struct SecretMenu: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     let secret: Secret
     @Binding var sheet: Sheet?
     @Binding var deleting: Secret?
     var body: some View {
-        Button { Task { await store.copy(secret.name) } } label: { Label("Copy Value", systemImage: "doc.on.doc") }
-        Button { store.copyReference(secret.name) } label: { Label("Copy Reference secret:\(secret.name)", systemImage: "link") }
+        Button("Copy Value", systemImage: "doc.on.doc") { Task { await store.copy(secret.name) } }
+        Button("Copy Reference secret:\(secret.name)", systemImage: "link") { store.copyReference(secret.name) }
         Divider()
-        Button { sheet = .edit(secret) } label: { Label("Edit…", systemImage: "pencil") }
-        Button { sheet = .rename(secret) } label: { Label("Rename…", systemImage: "character.cursor.ibeam") }
+        Button("Edit…", systemImage: "pencil") { sheet = .edit(secret) }
+        Button("Rename…", systemImage: "character.cursor.ibeam") { sheet = .rename(secret) }
         Divider()
-        Button(role: .destructive) { deleting = secret } label: { Label("Delete…", systemImage: "trash") }
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = secret }
     }
 }
 
-// MARK: card
+// MARK: details
 
-struct SecretCard: View {
-    @EnvironmentObject var store: Store
+struct SecretDetail: View {
+    @Environment(Store.self) private var store
     let secret: Secret
     @Binding var sheet: Sheet?
     @Binding var deleting: Secret?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .center, spacing: 16) {
-                    ProjectBadge(project: secret.project, size: 56)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(secret.name)
-                            .font(.system(size: 19, weight: .bold, design: .monospaced))
-                            .textSelection(.enabled)
-                            .lineLimit(2)
-                        Text(secret.project).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    Button { Task { await store.copy(secret.name) } } label: {
-                        Label("Copy Value", systemImage: "doc.on.doc.fill").frame(minWidth: 170)
-                    }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-                    Button { store.copyReference(secret.name) } label: { Label("Reference", systemImage: "link") }
-                        .controlSize(.large)
-                        .help("Copy secret:\(secret.name) for .env")
-                    Menu {
-                        Button("Edit…") { sheet = .edit(secret) }
-                        Button("Rename…") { sheet = .rename(secret) }
-                        Divider()
-                        Button("Delete…", role: .destructive) { deleting = secret }
-                    } label: { Image(systemName: "ellipsis") }
-                        .menuIndicator(.hidden).fixedSize().controlSize(.large)
-                        .accessibilityLabel("Actions").help("Edit, rename, delete")
-                }
-
-                CardSection(title: "Comment", symbol: "text.alignleft") {
-                    Text(secret.comment.isEmpty ? String(localized: "No comment. Add what it is and where it is used, so that the agent understands it too.") : secret.comment)
-                        .font(.system(size: 13))
-                        .foregroundStyle(secret.comment.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                CardSection(title: "Expiry", symbol: "calendar") {
+        Form {
+            Section {
+                LabeledContent("Name") { Text(secret.name).monospaced().textSelection(.enabled) }
+                LabeledContent("Project", value: secret.project)
+                LabeledContent("Expiry") {
                     if let d = secret.daysLeft() {
-                        HStack(spacing: 8) {
-                            Text(secret.expiry).font(.system(size: 13, weight: .medium, design: .monospaced))
-                            ExpiryBadge(secret: secret)
-                            Text(d < 0 ? "expired \(-d) d ago" : "in \(d) d").font(.system(size: 12)).foregroundStyle(.secondary)
+                        HStack {
+                            Text(d < 0 ? "expired \(-d) d ago" : "in \(d) d")
+                            ExpiryLabel(secret: secret)
                         }
                     } else {
-                        Text("No expiry").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                }
-
-                CardSection(title: "Where It Is Used", symbol: "link") {
-                    let refs = store.references[secret.name] ?? []
-                    if refs.isEmpty {
-                        Text("No .env file of a project refers to secret:\(secret.name).").font(.system(size: 12.5)).foregroundStyle(.secondary)
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(refs, id: \.self) { r in
-                                Button {
-                                    let path = r.replacingOccurrences(of: "~/", with: Paths.home + "/", options: .anchored)
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "doc.text").foregroundStyle(.secondary)
-                                        Text(r).font(.system(size: 12, design: .monospaced))
-                                        Image(systemName: "arrow.up.forward").font(.system(size: 9)).foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .help("Show in Finder")
-                            }
-                        }
-                    }
-                }
-
-                CardSection(title: "How to Use", symbol: "terminal") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        CodeLine("secret run --mask \(secret.name) -- cmd")
-                        CodeLine("\(envKey)=secret:\(secret.name)")
+                        Text("No expiry")
                     }
                 }
             }
-            .padding(28)
-            .frame(maxWidth: 640, alignment: .leading)
+            Section("Comment") {
+                Text(secret.comment.isEmpty ? String(localized: "No comment. Add what it is and where it is used, so that the agent understands it too.") : secret.comment)
+                    .foregroundStyle(secret.comment.isEmpty ? .secondary : .primary)
+                    .textSelection(.enabled)
+            }
+            Section("Where It Is Used") {
+                let refs = store.references[secret.name] ?? []
+                if refs.isEmpty {
+                    Text("No .env file of a project refers to secret:\(secret.name).").foregroundStyle(.secondary)
+                }
+                ForEach(refs, id: \.self) { r in
+                    LabeledContent {
+                        Button("Show in Finder", systemImage: "folder") {
+                            let path = r.replacingOccurrences(of: "~/", with: Paths.home + "/", options: .anchored)
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Show in Finder")
+                    } label: {
+                        Label { Text(verbatim: r).textSelection(.enabled) } icon: { Image(systemName: "doc.text") }
+                    }
+                }
+            }
+            Section("How to Use") {
+                CodeLine("secret run --mask \(secret.name) -- cmd")
+                CodeLine("\(envKey)=secret:\(secret.name)")
+            }
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItemGroup {
+                Button("Copy Reference", systemImage: "link") { store.copyReference(secret.name) }
+                    .help("Copy secret:\(secret.name) for .env")
+                Button("Copy Value", systemImage: "doc.on.doc") { Task { await store.copy(secret.name) } }
+                    .help("Copy Value")
+                Menu("Actions", systemImage: "ellipsis") {
+                    Button("Edit…") { sheet = .edit(secret) }
+                    Button("Rename…") { sheet = .rename(secret) }
+                    Divider()
+                    Button("Delete…", role: .destructive) { deleting = secret }
+                }
+                .help("Edit, rename, delete")
+            }
         }
     }
 
@@ -345,49 +345,29 @@ struct SecretCard: View {
     }
 }
 
-struct CardSection<Content: View>: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    @ViewBuilder let content: Content
-    init(title: LocalizedStringKey, symbol: String, @ViewBuilder content: () -> Content) { self.title = title; self.symbol = symbol; self.content = content() }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
-    }
-}
-
 struct CodeLine: View {
     let text: String
     @State private var copied = false
     init(_ text: String) { self.text = text }
     var body: some View {
-        HStack {
-            Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Button {
+        LabeledContent {
+            Button(copied ? "Copied" : "Copy line", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-            } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11)) }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(copied ? Text("Copied") : Text("Copy line")).help("Copy line")
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Copy line")
+        } label: {
+            Text(verbatim: text).monospaced().textSelection(.enabled)
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
     }
 }
 
 // MARK: sheets
 
 struct EditorSheet: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let editing: Secret?
     @State private var name = ""
@@ -410,22 +390,14 @@ struct EditorSheet: View {
     private var canSave: Bool { nameOK && !saving && (editing != nil || generate || !value.isEmpty) && !value.contains("\n") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                ProjectBadge(project: editing?.project ?? Parse.project(comment), size: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(editing == nil ? "New Secret" : "Edit").font(.system(size: 15, weight: .semibold))
-                    if let e = editing { Text(e.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary) }
-                }
-            }
-            .padding(20)
-            Form {
+        Form {
+            Section(editing?.name ?? String(localized: "New Secret")) {
                 if editing == nil {
                     TextField("Name", text: $name, prompt: Text("PROJECT_WHAT"))
-                        .font(.system(size: 12.5, design: .monospaced))
+                        .monospaced()
                     if !name.isEmpty && !nameOK {
                         Text(nameTaken ? "This name already exists" : "Latin letters, digits, _ . -; the first is a letter or _")
-                            .font(.system(size: 11)).foregroundStyle(.red)
+                            .font(.callout).foregroundStyle(.red)
                     }
                 }
                 TextField("Comment", text: $comment, prompt: Text("project: what it is and where it is used"), axis: .vertical)
@@ -441,30 +413,29 @@ struct EditorSheet: View {
                 }
                 if generate && editing == nil {
                     LabeledContent("Length") {
-                        HStack { Slider(value: $length, in: 8...128, step: 1); Text("\(Int(length))").monospacedDigit().frame(width: 32) }
+                        HStack { Slider(value: $length, in: 8...128, step: 1); Text("\(Int(length))").monospacedDigit() }
                     }
                     Picker("Characters", selection: $charset) {
                         Text("Letters and digits").tag("alnum")
                         Text("With symbols").tag("symbols")
                         Text("Hex").tag("hex")
                     }
-                    Text("Nobody sees the value, not even you: copy it from the list.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Nobody sees the value, not even you: copy it from the list.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     SecureField(editing == nil ? "Value" : "New value", text: $value,
                                 prompt: Text(editing == nil ? "hidden input" : "empty keeps the current value"))
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(editing == nil ? "Save" : "Apply") { Task { await save() } }
-                    .keyboardShortcut(.defaultAction).disabled(!canSave).buttonStyle(.borderedProminent)
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(editing == nil ? "Save" : "Apply") { Task { await save() } }.disabled(!canSave)
             }
-            .padding(20)
         }
         .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             if editing == nil { name = Navigation.shared.addName; Navigation.shared.addName = "" }
             if let s = editing {
@@ -497,103 +468,112 @@ struct EditorSheet: View {
 }
 
 struct RenameSheet: View {
-    @EnvironmentObject var store: Store
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let secret: Secret
     @State private var name = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Rename").font(.system(size: 15, weight: .semibold))
-            Text(secret.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
-            TextField("New name", text: $name).font(.system(size: 12.5, design: .monospaced)).textFieldStyle(.roundedBorder)
-            let refs = store.references[secret.name] ?? []
-            Label(refs.isEmpty ? "No .env file refers to secret:\(secret.name)." : "Fix the references in \(refs.count) .env files yourself.",
-                  systemImage: refs.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
-                .font(.system(size: 11.5)).foregroundStyle(refs.isEmpty ? Color.secondary : Color.orange)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        let refs = store.references[secret.name] ?? []
+        Form {
+            Section {
+                LabeledContent("Name") { Text(verbatim: secret.name).monospaced() }
+                TextField("New name", text: $name).monospaced()
+            } footer: {
+                Label(refs.isEmpty ? "No .env file refers to secret:\(secret.name)." : "Fix the references in \(refs.count) .env files yourself.",
+                      systemImage: refs.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+            }
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
                 Button("Rename") {
                     Task {
                         if await store.rename(secret, to: name) { Navigation.shared.selection = name; dismiss() }
                     }
                 }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                 .disabled(!Parse.validName(name) || name == secret.name || store.secrets.contains { $0.name == name })
             }
         }
-        .padding(20)
-        .frame(width: 420)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { name = secret.name }
     }
 }
 
 // MARK: activity
 
-struct ActivityView: View {
-    @EnvironmentObject var store: Store
-    let timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+struct ActivityList: View {
+    @Environment(Store.self) private var store
+    let entries: [ActivityEntry]
+    @Binding var selection: String?
 
     var body: some View {
-        Group {
-            if store.activity.isEmpty {
-                ContentUnavailableView("No Activity", systemImage: "waveform.path.ecg")
-            } else {
-                List(store.activity) { e in ActivityRow(entry: e) }
-                    .listStyle(.inset)
+        List(entries, selection: $selection) { e in
+            Label {
+                VStack(alignment: .leading) {
+                    Text(verbatim: e.title).lineLimit(1)
+                    Text(verbatim: e.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } icon: {
+                Image(systemName: e.symbol)
             }
         }
-        .navigationTitle("Activity")
-        .onAppear { store.refreshActivity() }
-        .onReceive(timer) { _ in store.refreshActivity() }
+        .overlay {
+            if entries.isEmpty { ContentUnavailableView("No Activity", systemImage: "clock.arrow.circlepath") }
+        }
+        .task {
+            while !Task.isCancelled {
+                store.refreshActivity()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 }
 
-struct ActivityRow: View {
+struct ActivityDetail: View {
     let entry: ActivityEntry
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(title).font(.system(size: 12.5, weight: .semibold))
-                    Spacer()
-                    if let t = entry.time {
-                        Text(t, style: .relative).font(.system(size: 11)).foregroundStyle(.tertiary)
+        Form {
+            Section {
+                LabeledContent("Event", value: entry.title)
+                if let t = entry.time {
+                    LabeledContent("Time", value: t.formatted(date: .abbreviated, time: .standard))
+                }
+            }
+            switch entry.kind {
+            case .access(_, _, let names, _):
+                Section("Secrets") {
+                    ForEach(Array(names.split(separator: " ").enumerated()), id: \.offset) { _, n in
+                        Text(verbatim: String(n)).monospaced().textSelection(.enabled)
                     }
                 }
-                Text(subtitle).font(.system(size: 11.5, design: isAccess ? .monospaced : .default)).foregroundStyle(.secondary).lineLimit(3)
+            case .touchID:
+                Section("Details") { Text(verbatim: entry.subtitle).textSelection(.enabled) }
             }
         }
-        .padding(.vertical, 4)
+        .formStyle(.grouped)
     }
+}
 
-    private var isAccess: Bool { if case .access = entry.kind { return true } else { return false } }
-
-    private var icon: some View {
-        let (symbol, color): (String, Color) = {
-            switch entry.kind {
-            case .access(_, let who, _, _):
-                switch who {
-                case "agent": return ("cpu", .purple)
-                case "shortcuts": return ("square.stack.3d.up.fill", .pink)
-                case "secretbar": return ("lock.rectangle.stack.fill", .indigo)
-                default: return ("person.fill", .blue)
-                }
-            case .touchID(let r, _): return ("touchid", r == "confirmed" ? .green : r == "refused" ? .red : .orange)
+extension ActivityEntry {
+    var symbol: String {
+        switch kind {
+        case .access(_, let who, _, _):
+            switch who {
+            case "agent": return "cpu"
+            case "shortcuts": return "square.stack.3d.up"
+            case "secretbar": return "lock.rectangle.stack"
+            default: return "person"
             }
-        }()
-        return Image(systemName: symbol)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(color)
-            .frame(width: 28, height: 28)
-            .background(Circle().fill(color.opacity(0.13)))
+        case .touchID(let r, _): return r == "refused" ? "exclamationmark.lock" : "touchid"
+        }
     }
 
-    private var title: String {
-        switch entry.kind {
+    var title: String {
+        switch kind {
         case .access(let op, let who, _, let detail):
             let w = ["agent": String(localized: "Agent"), "shortcuts": String(localized: "Spotlight or Shortcuts"), "secretbar": String(localized: "You · SecretBar")][who] ?? String(localized: "You")
             return "\(w) · \(Self.operations[op] ?? op)\(detail.isEmpty ? "" : " · \(detail)")"
@@ -602,8 +582,8 @@ struct ActivityRow: View {
         }
     }
 
-    private var subtitle: String {
-        switch entry.kind {
+    var subtitle: String {
+        switch kind {
         case .access(_, _, let names, _): return names
         case .touchID(_, let d): return Self.describe(d)
         }
@@ -625,125 +605,5 @@ struct ActivityRow: View {
             return d.hasPrefix("confirmed") ? String(localized: "in \(t) s") : String(localized: "after \(t) s")
         }
         return d
-    }
-}
-
-// MARK: settings
-
-struct SettingsView: View {
-    @EnvironmentObject var store: Store
-    @State private var minutes = 30
-    @State private var exportURL: URL?
-    @State private var pw1 = ""
-    @State private var pw2 = ""
-    @AppStorage("notifyExpiry") private var notifyExpiry = true
-    @AppStorage("notifyAccess") private var notifyAccess = true
-    @State private var notificationsDenied = false
-
-    private func readPermission() async {
-        guard !store.demo else { return }
-        notificationsDenied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("No question after Touch ID", selection: $minutes) {
-                    Text("Ask every time").tag(0)
-                    Text("5 idle minutes").tag(5)
-                    Text("15 idle minutes").tag(15)
-                    Text("30 idle minutes").tag(30)
-                    Text("60 idle minutes").tag(60)
-                }
-                .onChange(of: minutes) { _, m in
-                    guard m * 60 != (store.status.idle ?? -1) else { return }
-                    Task { await store.setGrace(m * 60) }
-                }
-                LabeledContent("Now", value: store.statusLine)
-            } header: {
-                Label("Touch ID", systemImage: "touchid")
-            } footer: {
-                Text("Idle time is the time without requests for secrets. The limit is 8 hours. A screen lock or sleep ends it at once. A change needs Touch ID.")
-            }
-
-            Section {
-                Toggle("Show in Spotlight", isOn: $store.spotlight)
-                LabeledContent("Quick search", value: store.hotKeyOK ? "⌥⌘S" : String(localized: "⌥⌘S is used by another app"))
-                Toggle("Open at login", isOn: Binding(get: { store.launchAtLogin }, set: { store.toggleLaunchAtLogin($0) }))
-            } header: {
-                Label("Search and Launch", systemImage: "magnifyingglass")
-            } footer: {
-                Text("The Spotlight index gets only names and comments, never values. Turning it off erases the index.")
-            }
-
-            Section {
-                Toggle("Expiring secrets", isOn: $notifyExpiry)
-                    .onChange(of: notifyExpiry) { _, on in if !on { Notifier.shared.remove(.expiry) } }
-                Toggle("YOLO and agent leases", isOn: $notifyAccess)
-                    .onChange(of: notifyAccess) { _, on in
-                        if !on { Notifier.shared.remove(.yolo); Notifier.shared.remove(.lease) }
-                    }
-                if notificationsDenied {
-                    Label("Notifications are off for SecretBar in System Settings.", systemImage: "bell.slash")
-                }
-                Button("Open Notification Settings…") { Notifier.openSystemSettings() }
-            } header: {
-                Label("Notifications", systemImage: "bell")
-            } footer: {
-                Text("Notifications have names only, never values.")
-            }
-            .task { await readPermission() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                Task { await readPermission() }
-            }
-
-            Section {
-                if let url = exportURL {
-                    LabeledContent("File", value: url.path)
-                    SecureField("Backup password", text: $pw1, prompt: Text("12 characters or more"))
-                    SecureField("Repeat the password", text: $pw2)
-                    HStack {
-                        Button("Cancel") { exportURL = nil; pw1 = ""; pw2 = "" }
-                        Spacer()
-                        Button("Save Backup") {
-                            Task {
-                                if await store.export(to: url, password: pw1) { exportURL = nil }
-                                pw1 = ""; pw2 = ""
-                            }
-                        }
-                        .buttonStyle(.borderedProminent).disabled(pw1.count < 12 || pw1 != pw2)
-                    }
-                } else {
-                    Button("Save a Backup…") { chooseFile() }
-                }
-            } header: {
-                Label("Backup", systemImage: "externaldrive.badge.checkmark")
-            } footer: {
-                Text("All secrets in one file, AES-256 under a separate password. The items are bound to this Mac: only a backup moves them to another Mac.")
-            }
-
-            Section {
-                LabeledContent("Store", value: store.storeOn ? "Secure Enclave" : String(localized: "file keychain"))
-                LabeledContent("Secrets", value: "\(store.secrets.count)")
-                LabeledContent("Command", value: Paths.secret)
-                HStack {
-                    Button("Agent Log") { NSWorkspace.shared.open(URL(fileURLWithPath: Paths.agentLog)) }
-                    Button("Project Folder") { NSWorkspace.shared.open(URL(fileURLWithPath: Paths.root)) }
-                }
-            } header: {
-                Label("About", systemImage: "info.circle")
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("Settings")
-        .onAppear { if let i = store.status.idle { minutes = i / 60 } }
-    }
-
-    private func chooseFile() {
-        let panel = NSSavePanel()
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-        panel.nameFieldStringValue = "secrets-\(f.string(from: Date())).bak"
-        panel.directoryURL = URL(fileURLWithPath: Paths.home)
-        if panel.runModal() == .OK { exportURL = panel.url }
     }
 }

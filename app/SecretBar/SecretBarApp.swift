@@ -1,7 +1,8 @@
 // SecretBar (012, 014): the menu bar icon with the grace state, the main window, the quick panel
 // on ⌥⌘S and the Spotlight actions. `--selftest` checks the parsers, `--snapshot DIR [--theme
 // dark]` draws every screen to PNG with demo data, `--spotlight-check` counts the items of the
-// app in the Spotlight index (015), `--spotlight-clear` empties it to check the repair (016).
+// app in the Spotlight index (015), `--spotlight-clear` empties it to check the repair (016),
+// `--demo` runs the app with demo data and no commands for manual checks (044).
 import AppKit
 import CoreSpotlight
 import SwiftUI
@@ -33,9 +34,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         Task { @MainActor in
+            followWindows()
             HotKey.shared.action = { QuickPanel.shared.toggle() }
             Store.shared.hotKeyOK = HotKey.shared.register()
             SecretShortcuts.updateAppShortcutParameters()
+        }
+    }
+
+    // The Dock icon was clicked without a window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
+        if !visible { Task { @MainActor in Navigation.shared.showMain() } }
+        return !visible
+    }
+
+    // A Dock icon and a menu bar while a window is open; else only the icon in the menu bar (044).
+    @MainActor
+    private func followWindows() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.regular) }
+        }
+        center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            let closing = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                let open = NSApp.windows.contains { $0 !== closing && $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
+                if !open, closing?.canBecomeMain == true { NSApp.setActivationPolicy(.accessory) }
+            }
         }
     }
 }
@@ -43,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct SecretBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @ObservedObject private var store = Store.shared
+    private let store = Store.shared
 
     init() {
         if CommandLine.arguments.contains("--selftest") { exit(SelfTest.run() ? 0 : 1) }
@@ -52,7 +76,7 @@ struct SecretBarApp: App {
     var body: some Scene {
         MenuBarExtra {
             MenuBarView()
-                .environmentObject(store)
+                .environment(store)
         } label: {
             MenuIcon()
         }
@@ -60,24 +84,34 @@ struct SecretBarApp: App {
 
         Window("SecretBar", id: "main") {
             MainWindow()
-                .environmentObject(store)
+                .environment(store)
         }
         .defaultSize(width: 1080, height: 680)
         .defaultLaunchBehavior(.suppressed)
-        .commands {
-            CommandGroup(replacing: .newItem) {}
+        .commands { SecretCommands() }
+
+        Settings {
+            SettingsView()
+                .environment(store)
         }
     }
 }
 
 // The label of the menu bar item. Its environment gives `openWindow` to the navigation at launch.
 struct MenuIcon: View {
-    @ObservedObject var store = Store.shared
+    private let store = Store.shared
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Image(systemName: store.menuSymbol)
-            .onAppear { Navigation.shared.openMain = { openWindow(id: "main") } }
+            .accessibilityLabel("SecretBar")
+            .accessibilityValue(store.subtitle)
+            .help(store.statusLine)
+            .onAppear {
+                Navigation.shared.openSettings = { openSettings() }
+                Navigation.shared.openMain = { openWindow(id: "main") }
+            }
     }
 }
 
