@@ -13,7 +13,9 @@ final class Navigation: ObservableObject {
     static let shared = Navigation()
     @Published var selection: String?
     @Published var sidebar: SidebarItem = .all
-    var openMain: (() -> Void)?
+    // A click on a notification can start the app before the first view: the request waits (043).
+    private var mainPending = false
+    var openMain: (() -> Void)? { didSet { if mainPending, openMain != nil { showMain() } } }
 
     func select(_ name: String?) {
         if let n = name { selection = n; sidebar = .all }
@@ -22,6 +24,7 @@ final class Navigation: ObservableObject {
 
     func showMain() {
         NSApp.activate(ignoringOtherApps: true)
+        mainPending = openMain == nil
         openMain?()
     }
 
