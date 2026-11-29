@@ -13,5 +13,5 @@
 - [x] T007 `Intents.swift`: copy a reference, find expiring secrets, lock
 - [x] T008 `Localizable.xcstrings`: new strings with seven translations, no strings without a use (FR-006)
 - [x] T009 `tests/run.sh`: the checks of the sources (FR-005). All tests pass
-- [ ] T010 CI on macOS 15 and macOS 26 (FR-007)
+- [x] T010 CI on macOS 15 and macOS 26 (FR-007)
 - [ ] T011 Manual check: the menu, the quick search, the settings, the menu commands, the keyboard, VoiceOver
