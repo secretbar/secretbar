@@ -277,6 +277,7 @@ secret run --mask --cookie-jar SHOP_SESSION --update -- \
 | `secret import [-p PREFIX] [-k] [FILE]` | значения `.env` в keychain, в файле — ссылки; `-k` — файл не менять |
 | `secret export [-f] [--pass-stdin] FILE` | все секреты в один шифрованный файл |
 | `secret restore [-f] [--pass-stdin] FILE` | восстановить; `-f` заменяет секреты, которые уже есть |
+| `secret open [NAME]` | открыть SecretBar, с именем — сразу на этом секрете. Значение не читается |
 | `secret log [-n N] [NAME]` | журнал доступа, последние N строк (по умолчанию 20) |
 | `secret lease [--for DURATION] NAME... \| -e FILE` | хранилище Secure Enclave: держать названные секреты до 24 часов (`30m`, `6h`; по умолчанию 8h) после одного Touch ID, в окне которого названы эти секреты. Они читаются при заблокированном экране и во сне Mac; любое другое имя сразу даёт `not leased: NAME`. Для агента, который работает в ваше отсутствие |
 | `secret lease status` | имена в аренде и конец срока каждого; без значений и без Touch ID |

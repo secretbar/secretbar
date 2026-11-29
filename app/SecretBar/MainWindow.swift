@@ -542,6 +542,12 @@ struct ActivityDetail: View {
                 if let t = entry.time {
                     LabeledContent("Time", value: t.formatted(date: .abbreviated, time: .standard))
                 }
+                if case .access(_, _, _, let detail) = entry.kind {
+                    let d = RunDetail(detail)
+                    if !d.folder.isEmpty { LabeledContent("Folder", value: d.folder) }
+                    if d.yolo { LabeledContent("Access without Touch ID", value: "YOLO") }
+                    if !d.lease.isEmpty { LabeledContent("Leased", value: d.lease.joined(separator: ", ")) }
+                }
             }
             switch entry.kind {
             case .access(_, _, let names, _):
@@ -576,7 +582,7 @@ extension ActivityEntry {
         switch kind {
         case .access(let op, let who, _, let detail):
             let w = ["agent": String(localized: "Agent"), "shortcuts": String(localized: "Spotlight or Shortcuts"), "secretbar": String(localized: "You · SecretBar")][who] ?? String(localized: "You")
-            return "\(w) · \(Self.operations[op] ?? op)\(detail.isEmpty ? "" : " · \(detail)")"
+            return [w, Self.operations[op] ?? op, RunDetail(detail).label].filter { !$0.isEmpty }.joined(separator: " · ")
         case .touchID(let r, _):
             return r == "asked" ? String(localized: "Touch ID asked") : r == "confirmed" ? String(localized: "Touch ID confirmed") : String(localized: "Touch ID refused")
         }
@@ -592,12 +598,19 @@ extension ActivityEntry {
     // Operations of the access log of `secret`.
     static let operations = ["run": String(localized: "run"), "get": String(localized: "read"), "copy": String(localized: "copy"),
                              "export": String(localized: "backup"), "restore": String(localized: "restore"),
-                             "migrate": String(localized: "migration"), "gh": String(localized: "push to GitHub")]
+                             "migrate": String(localized: "migration"), "gh": String(localized: "push to GitHub"),
+                             "lease": String(localized: "lease"), "lease-revoke": String(localized: "Lease revoked"),
+                             "yolo-on": String(localized: "YOLO is on"), "yolo-off": String(localized: "YOLO off")]
 
     // The agent log is in English: "use A B for sh", "confirmed after 0.7s", "refused after 3.1s".
     static func describe(_ d: String) -> String {
         if d.hasPrefix("use "), let r = d.range(of: " for ", options: .backwards) {
-            let program = String(d[r.upperBound...]), names = String(d[d.index(d.startIndex, offsetBy: 4)..<r.lowerBound])
+            let shell = "a shell command"
+            var program = String(d[r.upperBound...])
+            if program == shell || program.hasPrefix(shell + " in ") {
+                program = RunDetail("sh" + program.dropFirst(shell.count).replacingOccurrences(of: " in ", with: " in=")).label
+            }
+            let names = String(d[d.index(d.startIndex, offsetBy: 4)..<r.lowerBound])
             return String(localized: "for \(program): \(names)")
         }
         if let r = d.range(of: " after "), let s = Double(d[r.upperBound...].dropLast()) {
