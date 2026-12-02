@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.11.0](https://github.com/secretbar/secretbar/compare/v1.10.0...v1.11.0) (2026-12-02)
+
+
+### Features
+
+* **app:** add notification actions for yolo, leases and expiry ([df0cbeb](https://github.com/secretbar/secretbar/commit/df0cbeb768e35c7c513a16192c283ad9c40d92e4))
+* **app:** use system controls, a settings window and menu commands ([c598174](https://github.com/secretbar/secretbar/commit/c598174b1ef6b05a0aec13dffda170c3c656dd6f))
+* show command windows in secretbar and add secret open ([585638d](https://github.com/secretbar/secretbar/commit/585638d1236ad8a2ff89b47e657430c0974b9552))
+
+
+### Bug Fixes
+
+* **app:** give the intent dialogs an explicit type ([2d73be9](https://github.com/secretbar/secretbar/commit/2d73be9a9f57565452bca558bd2072aa07c85654))
+* **app:** show a banner for every notification ([0f4ef76](https://github.com/secretbar/secretbar/commit/0f4ef76d2850649aae2e913acac693baf0b277d2))
+* **install:** go on when the auth helper keeps the old build ([c7c42fc](https://github.com/secretbar/secretbar/commit/c7c42fca69175541098cf7139c8347e4b57df13d))
+
 ## [1.10.0](https://github.com/secretbar/secretbar/compare/v1.9.0...v1.10.0) (2026-11-20)
 
 
