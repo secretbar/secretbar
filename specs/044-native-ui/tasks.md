@@ -15,3 +15,5 @@
 - [x] T009 `tests/run.sh`: the checks of the sources (FR-005). All tests pass
 - [x] T010 CI on macOS 15 and macOS 26 (FR-007)
 - [ ] T011 Manual check: the menu, the quick search, the settings, the menu commands, the keyboard, VoiceOver
+  - 2026-12-02: the main window (sidebar, list, detail), the settings window (⌘, and the five tabs) checked.
+  - Open: the menu, the quick search, the menu commands, VoiceOver
