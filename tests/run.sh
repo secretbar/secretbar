@@ -307,6 +307,7 @@ function run(argv) {
 }
 JS
 )" = "768 ffffffffffffffffc90fdaa2 ffffffffffffffff 1 65536 384 compare,finishPairing,hello,push,startPairing,take"
+check "046: bridge.js: each message of an item has a url (the helper of macOS stops without it)" grep -q 'const msg = { cmd, tabId: 0, frameId: 0, url: body.URL || body.NURL || ""' "$ROOT/helper/passwords/extension/bridge.js"
 for c in 'build/secret-passwords pull --extension x --code-command y' \
          'echo x | ~/tools/build/secret-passwords-test push' \
          'SECRET_PASSWORDS_CODE=123456 secret passwords push X' \

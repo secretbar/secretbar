@@ -113,7 +113,8 @@ async function open(v) {
 // The answer to cmd 6 comes as cmd 4 and has no QID: take the next message with SMSG.
 async function query(cmd, qid, body) {
   if (!session || !session.key) throw new Error("not paired");
-  const msg = { cmd, tabId: 0, frameId: 0, payload: JSON.stringify({ QID: qid, SMSG: await seal(body) }) };
+  // The helper of macOS stops (NSDictionary with nil) when the message has no url.
+  const msg = { cmd, tabId: 0, frameId: 0, url: body.URL || body.NURL || "", payload: JSON.stringify({ QID: qid, SMSG: await seal(body) }) };
   const r = await request(msg, (m) => !!(m.payload && m.payload.SMSG), 20000);
   return open(r.payload.SMSG);
 }
