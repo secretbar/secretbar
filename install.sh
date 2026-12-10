@@ -87,6 +87,23 @@ bridge_build() {
   esac
 }
 
+# Helper of secret passwords (046): swiftc, a new build when the source changed.
+passwords_build() {
+  local dir="$root/build" sum rc=0
+  sum="$(shasum -a 256 "$root/helper/passwords/main.swift" | cut -d' ' -f1)"
+  if [ -x "$dir/secret-passwords" ] && [ "$(cat "$dir/secret-passwords.src-sha256" 2>/dev/null)" = "$sum" ] \
+      && codesign --verify --strict "$dir/secret-passwords" 2>/dev/null; then
+    echo "passwords helper: $dir/secret-passwords (up to date)" >&2
+    return 0
+  fi
+  "$root/helper/passwords/build.sh" Release "$dir" >/dev/null || rc=$?
+  case $rc in
+    0) echo "passwords helper: $dir/secret-passwords" >&2 ;;
+    2) echo "passwords helper: not built, swiftc not found, secret passwords is not available" >&2 ;;
+    *) echo "passwords helper: build failed, secret passwords is not available" >&2 ;;
+  esac
+}
+
 drop_legacy
 [ $legacy_only -eq 0 ] || exit 0
 src="$root/bin/secret"
@@ -139,6 +156,7 @@ fi
 vault_build || true
 cookies_build || true
 bridge_build || true
+passwords_build || true
 
 dest="/Applications/SecretBar.app"
 [ -w /Applications ] || dest="$HOME/Applications/SecretBar.app"

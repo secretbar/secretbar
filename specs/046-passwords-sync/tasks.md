@@ -13,8 +13,8 @@
 - [x] T007 [US3] `bin/secret`: `mv` and `rm` change the links
 - [x] T008 `hooks/claude-pretooluse.sh`: direct calls of `secret-passwords`, `SECRET_PASSWORDS_HELPER`, `SECRET_PASSWORDS_CODE` (FR-007)
 - [x] T009 SecretBar: the window `passwords` (six cells for the code, the sixth digit sends it), the log names, seven translations. Checked 2026-12-10 by key events to the window: digits, Backspace, Esc
-- [ ] T010 `install.sh`: build of the helper, and `completions/_secret`
-- [ ] T011 `tests/run.sh`: checks of T003 to T010 on a fake helper and the test build. All tests pass
+- [x] T010 `install.sh`: build of the helper, and `completions/_secret`
+- [x] T011 `tests/run.sh`: checks of T003 to T010 on a fake helper and the test build. All tests pass
 - [ ] T012 `tests/passwords-live.sh`: a live run only with `SECRET_PASSWORDS_LIVE=1`
-- [ ] T013 `README.md`, `README.ru.md`, `docs/claude-md-secrets.md`
+- [x] T013 `README.md`, `README.ru.md`, `docs/claude-md-secrets.md`
 - [ ] T014 Manual check: `push`, `status`, `pull` against the real Passwords with a test secret, the code window, Cancel

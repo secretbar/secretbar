@@ -127,6 +127,7 @@ Claude Code останавливает команду.
 | **Генерация** | `secret gen` создаёт случайный пароль сразу в keychain, его не видит никто |
 | **Маскировка вывода** | `secret run --mask` заменяет значения на `***` в stdout и stderr, в том числе в base64 и URL-кодировании. Под Claude Code включена всегда |
 | **Ссылки в `.env`** | `TOKEN=secret:MY_TOKEN` вместо значения; `secret import` переносит готовый `.env` |
+| **Приложение «Пароли»** | `secret passwords push NAME --site SITE --user USER` кладёт значение в «Пароли» macOS (связка ключей iCloud), `status` сравнивает без значений. Код, который показывает macOS, вводится в окне SecretBar |
 | **Cookie Safari** | `secret cookie pull` переносит cookie сессии из Safari в хранилище, и агент работает на сайте без API. Значение не попадает в чат |
 | **Журнал доступа** | `secret log`: кто (`agent` или `human`), когда, какие секреты. Значений в журнале нет |
 | **Хук Claude Code** | останавливает команды агента, которые печатают значения |
@@ -169,6 +170,22 @@ secret gh PROD_DB_URL DATABASE_URL -R owner/repo -e production
 
 GitHub хранит значение зашифрованным и не отдаёт его обратно. Команде нужен `gh` с
 `gh auth login`. Сеть нужна только `secret gh`.
+
+**Приложение «Пароли» (связка ключей iCloud)**
+
+```sh
+secret passwords push SHOP_ADMIN_PASSWORD --site shop.example.com --user admin   # создать или обновить запись
+secret passwords push SHOP_ADMIN_PASSWORD      # потом: связь сохранена
+secret passwords status                        # совпадает, отличается или нет — для каждой связи; без значений
+secret passwords pull WIKI_PASSWORD --site wiki.example.com --user editor
+```
+
+У Apple нет API для записи в «Пароли». Команда запускает установленный Chrome, Brave, Edge,
+Vivaldi, ungoogled-chromium или Helium без окна и с пустым временным профилем. Небольшое
+расширение из `helper/passwords/extension` соединяется с помощником «Паролей» macOS — тем же,
+с которым работает расширение «Пароли iCloud». Каждый раз macOS показывает 6-значный код, вы
+вводите его в окне SecretBar. Значение идёт зашифрованным из stdin помощника в «Пароли».
+«Пароли» называют запись по сайту; удалить запись протокол не может.
 
 **Cookie Safari**
 
@@ -263,6 +280,10 @@ secret run --mask --cookie-jar SHOP_SESSION --update -- \
 | `secret get NAME` | напечатать значение |
 | `secret copy NAME [SECONDS]` | в буфер обмена; через SECONDS (по умолчанию 30) буфер очищается, если в нём то же значение |
 | `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | записать значение в GitHub Actions secret GH_NAME (по умолчанию NAME) через `gh secret set`. Каждую отправку человек подтверждает в окне. Флаги идут в `gh` без изменений, `-b` и `-f` запрещены |
+| `secret passwords push NAME [--site SITE --user USER]` \| `push --all` | положить значение в «Пароли»: создать запись SITE и USER или сменить её пароль. Связь NAME → SITE, USER хранится в `~/.local/state/secret/passwords` (права 600), потом хватает NAME. Каждый запуск просит код, который показывает macOS |
+| `secret passwords status [NAME...]` | сравнить с «Паролями»: `in sync`, `differs` или `missing`; код выхода 1, если не всё совпадает. Без NAME — все связи |
+| `secret passwords pull NAME [--site SITE --user USER]` | сохранить пароль SITE и USER из «Паролей» как NAME |
+| `secret passwords ls` \| `forget NAME` | связи (без значений) \| убрать связь; запись в «Паролях» остаётся. `mv` и `rm` меняют связи |
 | `secret cookie ls [--profile ID] DOMAIN` | список cookie Safari для DOMAIN во всех профилях (cookie `.example.com` покрывает и поддомены): имя, путь, `Secure`/`HTTPOnly`, срок, профиль. Значений нет. Нужен Full Disk Access |
 | `secret cookie pull DOMAIN NAME --as SECRET [--path PATH] [--profile ID]` | записать значение cookie Safari в SECRET с комментарием `safari cookie DOMAIN NAME, profile PROFILE` и датой протухания cookie. `--path` выбирает одну из cookie с одним именем. При нескольких профилях берётся cookie с самой поздней датой; `--profile` выбирает профиль |
 | `secret cookie pull DOMAIN --all --as SECRET [--profile ID]` | записать все persistent cookie Safari для DOMAIN как один cookie-jar |
@@ -372,6 +393,7 @@ secret run --mask -- npm start  # читает ./.env
 | Агент подписывает свой бинарник сертификатом владельца | хранилище Secure Enclave: ключ значения работает только после `.userPresence`, Touch ID требует система для любого процесса с любой подписью | в grace процесс-агент отвечает любому процессу владельца; grace — 30 минут без запросов, не больше 8 часов; блокировка экрана, сон и `secret lock` его заканчивают; аренда (`secret lease`) — явный список, который вы подтвердили Touch ID, до 24 часов, она переживает блокировку экрана и сон: агент читает эти имена, пока вас нет; режим YOLO (`secret yolo on`) — ваш явный отказ от этого вопроса: тогда любой процесс владельца читает любой секрет до `yolo off`, `lock` или перезагрузки |
 | Подмена записи ключа хранилища Secure Enclave | helper читает запись только молча; изменённая запись — ошибка без окна; `touchid repair` восстанавливает её из файла после Touch ID | программа владельца может подменить и запись, и файл своим ключом; `repair` с касанием примет его |
 | Потеря keychain или Mac | `secret export`: AES-256-CBC, PBKDF2 600 000 итераций, sha256 внутри | пароль keychain и пароль бэкапа не восстанавливаются |
+| Значение уходит в «Пароли» | значение идёт в stdin помощника, затем по pipe в браузер без окна и зашифрованным (SRP и AES-GCM) в помощник «Паролей» macOS; код сопряжения новый на каждый запуск, вводит его только человек; временный профиль удаляется | на время команды значение есть в памяти процесса браузера |
 | Значение остаётся в буфере обмена | `copy` очищает буфер через 30 секунд | менеджеры буфера (Raycast, Alfred) могут сохранить значение в истории |
 
 **Хранилище Secure Enclave.** Helper `build/secret-vault` держит один файл. Payload (имена,
