@@ -52,7 +52,7 @@ my @rules = (
   [ qr/\bSecretBar["']?\s+["']?--dialog\b/, 'the windows of SecretBar are for the command secret only' ],
   [ qr/(?:$at|--\s+|\s-c\s+["']\s*)(?:cat|less|more|head|tail|bat|nl|strings|cp|mv|xxd|od|hexdump|base64|grep|egrep|rg|awk|sed|perl|python3?|tee|dd|sort|uniq|cut|paste|tr)\s+(?:-\S+\s+)*$seg(?:\$\{?SECRET_COOKIE_JAR\b|[^\s"']*secret-jar\.)/, 'the cookie jar file holds the cookie values' ],
   [ qr/<\s*["']?(?:\$\{?SECRET_COOKIE_JAR\b|[^\s"']*secret-jar\.)/, 'the cookie jar file holds the cookie values' ],
-  [ qr/\bSECRET_(?:APP|OPEN|APPS_DIR|AUTH_HELPER|CONFIG|AUTH_STAMP|VAULT_HELPER|STORE_MODE|GH|CONFIRM|TEST_[A-Z_]+)=/, 'these variables are for tests only' ],
+  [ qr/\bSECRET_(?:APP|OPEN|APPS_DIR|AUTH_HELPER|CONFIG|AUTH_STAMP|VAULT_HELPER|STORE_MODE|GH|CONFIRM|PASSWORDS_HELPER|PASSWORDS_CODE|PASSWORDS_TEST_APP|TEST_[A-Z_]+)=/, 'these variables are for tests only' ],
 );
 for my $r (@rules) { block($r->[1]) if $cmd =~ $r->[0]; }
 
@@ -64,5 +64,12 @@ for my $part (split /[;&|\n]/, $cmd) {
   next unless $part =~ $vault;
   next if $part =~ $look && $part !~ /\$\(|`/;
   block('the store helper is called by secret only');
+}
+# 046: the Passwords helper gives a value to its stdout for passwords pull.
+my $pwh = qr/(?<![\w.-])secret-passwords(?:-test)?(?![\w-])(?!\.src-sha256\b)/;
+for my $part (split /[;&|\n]/, $cmd) {
+  next unless $part =~ $pwh;
+  next if $part =~ $look && $part !~ /\$\(|`/;
+  block('the Passwords helper is called by secret only');
 }
 exit 0;

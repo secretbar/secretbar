@@ -81,6 +81,17 @@ meaning with the on-device model of macOS 27. Check the names that it gives in `
 - GitHub does not give the value back. To check a push, run `gh secret list -R OWNER/REPO`: it
   shows the names and the dates.
 
+## How to put a secret into the Passwords app
+
+- Run `secret passwords push NAME --site SITE --user USER`. Later `secret passwords push NAME`
+  is enough: the command keeps the link. `--title` does not work: Passwords names the item after
+  the site.
+- Each run shows a window with six cells. The user types the code that macOS shows. Wait for it.
+  If the user cancels, stop and ask why. Send a secret only to a site and user that the user named.
+- To check, run `secret passwords status`: it shows `in sync`, `differs` or `missing`, no values.
+- The command cannot delete an item in Passwords. Tell the user to delete it by hand.
+- Do NOT call `build/secret-passwords` directly: the hook stops it.
+
 ## How to import a browser session
 
 - To act on a site without an API as the user, do NOT ask for the cookie value. Run

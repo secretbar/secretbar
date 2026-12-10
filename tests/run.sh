@@ -227,6 +227,112 @@ check "021: gh: bad GH_NAME rejected" bash -c "! SECRET_GH='$TMP/gh' SECRET_CONF
 check "021: gh: missing NAME" bash -c "! SECRET_GH='$TMP/gh' SECRET_CONFIRM=yes '$SECRET' gh G_NOPE 2>/dev/null"
 check "021: gh: no gh, clear error" bash -c "SECRET_GH='$TMP/no-gh' SECRET_CONFIRM=yes '$SECRET' gh G_A 2>&1 | grep -q 'gh not found'"
 
+# --- 046: passwords (the helper is a script; the code of macOS is an answer from a variable)
+cat > "$TMP/pwh" <<EOF2
+#!/bin/bash
+printf '%s\n' "\$*" > '$TMP/pw-args'
+cat > '$TMP/pw-in'
+mode="\$1"; shift
+cmd=""; carg=()
+while [ \$# -gt 0 ]; do case "\$1" in --code-command) cmd="\$2" ;; --code-arg) carg+=("\$2") ;; esac; shift 2; done
+code="\$("\$cmd" "\${carg[@]}" "\$mode" \$(cut -f1 '$TMP/pw-in'))" || { echo "secret-passwords: cancelled: no code" >&2; exit 4; }
+[ "\$code" = 123456 ] || { echo "secret-passwords: pairing failed" >&2; exit 5; }
+while IFS=\$'\t' read -r n s u h; do
+  case "\$mode" in
+    push) printf '%s\t%s\n' "\$n" "\${PW_FAKE_PUSH:-created}" ;;
+    status) printf '%s\t%s\n' "\$n" "\${PW_FAKE_STATUS:-in sync}" ;;
+    pull) printf '%s\ttaken\t%s\n' "\$n" "\$(printf '%s' pulled-value-9 | xxd -p)" ;;
+  esac
+done < '$TMP/pw-in'
+EOF2
+chmod +x "$TMP/pwh"
+export SECRET_PASSWORDS_LINKS="$TMP/pw-links"
+PWE="SECRET_PASSWORDS_HELPER='$TMP/pwh' SECRET_PASSWORDS_CODE=123456"
+pw() { SECRET_PASSWORDS_HELPER="$TMP/pwh" SECRET_PASSWORDS_CODE=123456 "$SECRET" passwords "$@"; }
+printf '%s' 'pw-value-1' | s set P_A 2>/dev/null
+printf '%s' 'pw-value-2' | s set P_B 2>/dev/null
+check "046: push without a link needs --site and --user" bash -c "out=\$($PWE '$SECRET' passwords push P_A 2>&1); [ \$? -ne 0 ] && [[ \$out == *'no link for P_A'* ]] && [ ! -e '$TMP/pw-in' ]"
+check "046: --title is rejected with the reason" bash -c "$PWE '$SECRET' passwords push P_A --site a.example.com --user u --title T 2>&1 | grep -q 'protocol has no title'"
+check "046: --site without --user is rejected" bash -c "! $PWE '$SECRET' passwords push P_A --site a.example.com 2>/dev/null"
+check "046: --site with two names is rejected" bash -c "! $PWE '$SECRET' passwords push P_A P_B --site a.example.com --user u 2>/dev/null"
+check "046: a user with a tab is rejected" bash -c "! $PWE '$SECRET' passwords push P_A --site a.example.com --user \$'a\tb' 2>/dev/null"
+check "046: a site with a space is rejected" bash -c "! $PWE '$SECRET' passwords push P_A --site 'a b.example.com' --user u 2>/dev/null"
+check "046: a missing secret: error, no helper call" bash -c "out=\$($PWE '$SECRET' passwords push P_NOPE --site a.example.com --user u 2>&1); [ \$? -ne 0 ] && [[ \$out == *'not found: P_NOPE'* ]] && [ ! -e '$TMP/pw-in' ]"
+check "046: no helper: clear error" bash -c "SECRET_PASSWORDS_HELPER='$TMP/none' '$SECRET' passwords push P_A --site a.example.com --user u 2>&1 | grep -q 'helper is not built'"
+out="$(pw push P_A --site 'https://Shop.Example.com:8443/login?x=1' --user admin@shop.test 2>&1)"; rc=$?
+check "046: push: exit 0 and the result" test "$rc:$out" = '0:created: P_A -> admin@shop.test@shop.example.com'
+check "046: push: the value is not in the helper argv" bash -c "! grep -q pw-value-1 '$TMP/pw-args'"
+check "046: push: the value is hex on stdin, the site is the host" test "$(cut -f1-3 "$TMP/pw-in")|$(cut -f4 "$TMP/pw-in" | xxd -r -p)" = "P_A	shop.example.com	admin@shop.test|pw-value-1"
+check "046: push: the helper gets the extension and the code command" bash -c "grep -q -- '^push --extension $ROOT/helper/passwords/extension --code-command .*/bin/secret --code-arg __passwords-code\$' '$TMP/pw-args'"
+check "046: push: the link is kept" bash -c "'$SECRET' passwords ls | grep -q '^P_A  *shop.example.com  admin@shop.test\$'"
+check "046: push: the log has the name and the target, no value" bash -c "tail -1 '$SECRET_LOG' | grep -q \$'\\tpasswords-push\\thuman\\tP_A\\tadmin@shop.test@shop.example.com' && ! grep -q pw-value-1 '$SECRET_LOG'"
+check "046: links file mode 600" test "$(stat -f %Lp "$TMP/pw-links")" = 600
+pw push P_B --site billing.example.com --user ops 2>/dev/null
+rm -f "$TMP/pw-in"
+check "046: push NAME uses the link" bash -c "$PWE '$SECRET' passwords push P_A 2>/dev/null && cut -f1-3 '$TMP/pw-in' | grep -qx \$'P_A\\tshop.example.com\\tadmin@shop.test'"
+check "046: push --all sends all links" bash -c "PW_FAKE_PUSH=unchanged $PWE '$SECRET' passwords push --all 2>/dev/null && [ \"\$(cut -f1 '$TMP/pw-in' | sort | tr '\\n' ' ')\" = 'P_A P_B ' ]"
+check "046: push: not stored is an error" bash -c "! PW_FAKE_PUSH='not stored' $PWE '$SECRET' passwords push P_A 2>/dev/null"
+out="$(pw status 2>&1)"; rc=$?
+check "046: status: all links, in sync, exit 0" bash -c "[ $rc = 0 ] && grep -q '^P_A  *in sync  *admin@shop.test@shop.example.com\$' <<< '$out' && grep -q '^P_B  *in sync' <<< '$out'"
+check "046: status: no value in the output" bash -c "! grep -q 'pw-value' <<< '$out'"
+check "046: status: differs gives exit 1" bash -c "out=\$(PW_FAKE_STATUS=differs $PWE '$SECRET' passwords status P_B 2>&1); [ \$? = 1 ] && grep -q '^P_B  *differs' <<< \"\$out\""
+check "046: status: logged" bash -c "tail -1 '$SECRET_LOG' | grep -q \$'\\tpasswords-status\\thuman\\tP_B\\tops@billing.example.com'"
+check "046: no code (SECRET_NO_DIALOG): error, no result" bash -c "out=\$(SECRET_PASSWORDS_HELPER='$TMP/pwh' '$SECRET' passwords push P_A 2>&1); rc=\$?; [ \$rc = 4 ] && [[ \$out == *'needs a dialog'* ]] && [[ \$out != *'created'* ]]"
+check "046: a wrong code: pairing failed" bash -c "out=\$(SECRET_PASSWORDS_HELPER='$TMP/pwh' SECRET_PASSWORDS_CODE=000000 '$SECRET' passwords push P_A 2>&1); [ \$? = 5 ] && [[ \$out == *'pairing failed'* ]]"
+out="$(pw pull P_PULL --site pull.example.com --user puller 2>&1)"; rc=$?
+check "046: pull: stores the value" test "$rc|$(s get P_PULL)" = '0|pulled-value-9'
+check "046: pull: the output has no value" test "$out" = 'taken: puller@pull.example.com -> P_PULL'
+check "046: pull: takes one NAME" bash -c "! $PWE '$SECRET' passwords pull P_A P_B 2>/dev/null"
+s mv P_B P_B2 2>/dev/null
+check "046: mv moves the link" bash -c "'$SECRET' passwords ls | grep -q '^P_B2  *billing.example.com  ops\$' && ! '$SECRET' passwords ls | grep -q '^P_B '"
+s rm P_B2 2>/dev/null
+check "046: rm removes the link" bash -c "! '$SECRET' passwords ls | grep -q '^P_B2 '"
+s passwords forget P_PULL 2>/dev/null
+check "046: forget removes the link" bash -c "! '$SECRET' passwords ls | grep -q '^P_PULL ' && '$SECRET' has P_PULL"
+check "046: forget of an unknown name fails" bash -c "! '$SECRET' passwords forget P_NOPE 2>/dev/null"
+check "046: __passwords-code with SECRET_NO_DIALOG fails" bash -c "! '$SECRET' __passwords-code push P_A </dev/null 2>/dev/null"
+check "046: __passwords-code gives the test code" test "$(SECRET_PASSWORDS_CODE=654321 s __passwords-code push P_A </dev/null)" = 654321
+unset SECRET_PASSWORDS_LINKS
+check "046: the key of the extension gives the ID that the native host allows" \
+  test "$(perl -MJSON::PP -0 -ne 'print decode_json($_)->{key}' "$ROOT/helper/passwords/extension/manifest.json" | openssl base64 -d -A | shasum -a 256 | cut -c1-32 | tr 0-9a-f a-p)" = pejdijmoenmkgeppbflobdenhhabjlaj
+check "046: the extension asks only for nativeMessaging" test "$(perl -MJSON::PP -0 -ne 'print join ",", @{decode_json($_)->{permissions}}' "$ROOT/helper/passwords/extension/manifest.json")" = nativeMessaging
+check "046: bridge.js: big numbers, the group of RFC 5054 and the API" test "$(osascript -l JavaScript - "$ROOT/helper/passwords/extension/bridge.js" 2>&1 <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  var s = $.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null).js;
+  var f = new Function("chrome", "crypto", "TextEncoder", "TextDecoder", s + "; return { modPow, bigToBytes, bytesToBig, N, api: globalThis.api };");
+  var r = f({}, {}, function () {}, function () {});
+  var h = r.N.toString(16);
+  return [h.length, h.slice(0, 24), h.slice(-16), r.modPow(5n, 117n, 19n), r.bytesToBig(r.bigToBytes(65536n)), r.bigToBytes(1n, 384).length, Object.keys(r.api).sort().join(",")].join(" ");
+}
+JS
+)" = "768 ffffffffffffffffc90fdaa2 ffffffffffffffff 1 65536 384 compare,finishPairing,hello,push,startPairing,take"
+check "046: bridge.js: each message of an item has a url (the helper of macOS stops without it)" grep -q 'const msg = { cmd, tabId: 0, frameId: 0, url: body.URL || body.NURL || ""' "$ROOT/helper/passwords/extension/bridge.js"
+for c in 'build/secret-passwords pull --extension x --code-command y' \
+         'echo x | ~/tools/build/secret-passwords-test push' \
+         'SECRET_PASSWORDS_CODE=123456 secret passwords push X' \
+         'SECRET_PASSWORDS_HELPER=./x secret passwords status'; do
+  check "046: hook blocks: $c" bash -c "$(declare -f hook); HOOK='$HOOK'; hook '$c'; [ \$? -eq 2 ]"
+done
+for c in 'secret passwords push X --site a.example.com --user u' \
+         'secret passwords status' \
+         'SECRET_PASSWORDS_BROWSER=com.brave.Browser secret passwords status' \
+         'codesign -dv build/secret-passwords'; do
+  check "046: hook passes: $c" bash -c "$(declare -f hook); HOOK='$HOOK'; hook '$c'"
+done
+if command -v swiftc >/dev/null 2>&1 && "$ROOT/helper/passwords/build.sh" Test "$TMP/pwb" >/dev/null 2>&1; then
+  PH="$TMP/pwb/secret-passwords-test"
+  PX="--extension '$ROOT/helper/passwords/extension' --code-command /usr/bin/false"
+  check "046: helper: a bad hex value: exit 2" bash -c "printf 'A\tshop.example.com\tu\tzz\n' | '$PH' push $PX 2>/dev/null; [ \$? = 2 ]"
+  check "046: helper: a site with a slash: exit 2" bash -c "printf 'A\tshop.example.com/x\tu\t6161\n' | '$PH' push $PX 2>/dev/null; [ \$? = 2 ]"
+  check "046: helper: no items: exit 2" bash -c "'$PH' status $PX </dev/null 2>/dev/null; [ \$? = 2 ]"
+  check "046: helper: an unknown option: exit 2" bash -c "'$PH' push --nope x </dev/null 2>/dev/null; [ \$? = 2 ]"
+  check "046: helper: an app with another signature is not a browser" bash -c "out=\$(SECRET_PASSWORDS_TEST_APP=/System/Applications/Calculator.app '$PH' browser 2>&1); [ \$? = 3 ] && [[ \$out == *'not an accepted browser'* ]]"
+  check "046: helper: SECRET_PASSWORDS_BROWSER outside the list" bash -c "out=\$(SECRET_PASSWORDS_BROWSER=com.apple.Safari '$PH' browser 2>&1); [ \$? = 3 ] && [[ \$out == *'not an accepted browser'* ]]"
+else
+  echo "skip  046: helper checks (no swiftc)"
+fi
+
 # --- 002: names cache
 echo v | s set N_A 2>/dev/null
 check "names cache: updated by set" grep -qx N_A "$SECRET_NAMES_CACHE"
@@ -1398,14 +1504,14 @@ fi
 # 042: install.sh goes on when the auth helper keeps its old build. Stub helpers in a temporary
 # root; the stub app builds fail, so nothing goes to /Applications.
 IR="$TMP/install042"
-mkdir -p "$IR/bin" "$IR/helper/store" "$IR/helper/cookies" "$IR/helper/bridge" "$IR/build" "$IR/app/extension" "$IR/stub" "$IR/home"
+mkdir -p "$IR/bin" "$IR/helper/store" "$IR/helper/cookies" "$IR/helper/bridge" "$IR/helper/passwords" "$IR/build" "$IR/app/extension" "$IR/stub" "$IR/home"
 cp "$ROOT/install.sh" "$IR/install.sh"
 mkdir -p "$IR/app/SecretBar/Assets.xcassets/AppIcon.appiconset" "$IR/app/SecretBar.xcodeproj" "$IR/app/extension/icons"
 touch "$IR/app/SecretBar/A.swift" "$IR/app/SecretBar.xcodeproj/project.pbxproj" "$IR/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json" "$IR/app/SecretBar/Localizable.xcstrings" "$IR/app/SecretBar/Info.plist" \
   "$IR/app/extension/manifest.json" "$IR/app/extension/a.html" "$IR/app/extension/a.js" "$IR/app/extension/icons/a.png"
 printf '#!/bin/bash\n[ "$1" = __rehelper ] && exit "${REHELPER_RC:-1}"\nexit 0\n' > "$IR/bin/secret"
 printf '// new\n' > "$IR/helper/secret-auth.swift"
-for h in store cookies bridge; do printf '#!/bin/bash\ntouch "%s/built-%s"\n' "$IR" "$h" > "$IR/helper/$h/build.sh"; touch "$IR/helper/$h/main.swift"; done
+for h in store cookies bridge passwords; do printf '#!/bin/bash\ntouch "%s/built-%s"\n' "$IR" "$h" > "$IR/helper/$h/build.sh"; touch "$IR/helper/$h/main.swift"; done
 printf '#!/bin/bash\nexit 1\n' > "$IR/app/build.sh"
 cp "$IR/app/build.sh" "$IR/app/extension/build.sh"
 printf '#!/bin/bash\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && { shift; printf new > "$1"; }; shift; done\n' > "$IR/stub/swiftc"
@@ -1419,7 +1525,7 @@ inst042() {
 inst042 1; rc=$?
 check "042: a failed rehelper: install.sh exits with 1" test "$rc" = 1
 check "042: a failed rehelper: the store helper build still runs" test -e "$IR/built-store"
-check "042: a failed rehelper: the cookies helper and the bridge builds run" test -e "$IR/built-cookies" -a -e "$IR/built-bridge"
+check "042: a failed rehelper: the cookies, bridge and passwords builds run" test -e "$IR/built-cookies" -a -e "$IR/built-bridge" -a -e "$IR/built-passwords"
 check "042: a failed rehelper: the old auth helper stays" bash -c "[ \"\$(cat '$IR/build/secret-auth')\" = old ] && grep -qx oldsum '$IR/build/secret-auth.src-sha256' && [ ! -e '$IR/build/secret-auth.new' ]"
 check "042: a failed rehelper: the last line is the warning" bash -c "tail -1 '$IR/out' | grep -q '^install.sh: the Touch ID helper of the file keychain kept the old build'"
 inst042 0; rc=$?

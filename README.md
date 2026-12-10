@@ -129,6 +129,7 @@ Code hook stops the command.
 | **Output masking** | `secret run --mask` replaces values with `***` in stdout and stderr, also in base64 and URL encoding. Always on under Claude Code |
 | **References in `.env`** | `TOKEN=secret:MY_TOKEN` instead of the value; `secret import` moves an existing `.env` |
 | **GitHub Actions** | `secret gh NAME -R owner/repo` sends a value to `gh secret set` through stdin, after a confirmation dialog |
+| **Passwords app** | `secret passwords push NAME --site SITE --user USER` puts the value into the Passwords app of macOS (iCloud Keychain), `status` compares without values. You type the code that macOS shows in a SecretBar window |
 | **Safari cookies** | `secret cookie pull` moves a session cookie from Safari into the store, so the agent acts on a site without an API. The value never reaches the chat |
 | **Access log** | `secret log`: who (`agent` or `human`), when, which secrets. No values in the log |
 | **Claude Code hook** | stops agent commands that would print values |
@@ -172,6 +173,22 @@ secret gh PROD_DB_URL DATABASE_URL -R owner/repo -e production
 
 GitHub keeps the value encrypted and never gives it back. The command needs `gh` after
 `gh auth login`. Only `secret gh` uses the network.
+
+**Passwords app (iCloud Keychain)**
+
+```sh
+secret passwords push SHOP_ADMIN_PASSWORD --site shop.example.com --user admin   # create or update the item
+secret passwords push SHOP_ADMIN_PASSWORD      # later: the link is kept
+secret passwords status                        # in sync, differs or missing, for each link; no values
+secret passwords pull WIKI_PASSWORD --site wiki.example.com --user editor
+```
+
+Apple gives no API to write to Passwords. The command starts an installed Chrome, Brave, Edge,
+Vivaldi, ungoogled-chromium or Helium without a window and with an empty temporary profile. A
+small extension in `helper/passwords/extension` pairs with the Passwords helper of macOS, the
+same helper that the iCloud Passwords extension uses. macOS shows a 6-digit code each time, and
+you type it in the window of SecretBar. The value goes encrypted from the stdin of the helper to
+Passwords. Passwords names the item after the site; the protocol cannot delete an item.
 
 **Safari cookies**
 
@@ -266,6 +283,10 @@ the shell that runs `secret run` would expand it to empty too early.
 | `secret get NAME` | print the value |
 | `secret copy NAME [SECONDS]` | to the clipboard; after SECONDS (default 30) the clipboard is cleared if it still holds the value |
 | `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | store the value as the GitHub Actions secret GH_NAME (default NAME) through `gh secret set`. A human confirms each push in a dialog. Flags go to `gh` unchanged; `-b` and `-f` are refused |
+| `secret passwords push NAME [--site SITE --user USER]` \| `push --all` | put the value into the Passwords app: create the item of SITE and USER or change its password. The link NAME → SITE, USER goes to `~/.local/state/secret/passwords` (mode 600), so later NAME is enough. Each run asks for the code that macOS shows |
+| `secret passwords status [NAME...]` | compare with Passwords: `in sync`, `differs` or `missing`; exit 1 if not all are in sync. No NAME: all links |
+| `secret passwords pull NAME [--site SITE --user USER]` | store the password of SITE and USER from Passwords as NAME |
+| `secret passwords ls` \| `forget NAME` | the links (no values) \| remove a link; the item in Passwords stays. `mv` and `rm` change the links |
 | `secret cookie ls [--profile ID] DOMAIN` | list the Safari cookies of DOMAIN in all profiles (a cookie of `.example.com` also covers its subdomains): name, path, `Secure`/`HTTPOnly`, expiry, profile. Prints no values. Needs Full Disk Access |
 | `secret cookie pull DOMAIN NAME --as SECRET [--path PATH] [--profile ID]` | store the value of the Safari cookie as SECRET with the comment `safari cookie DOMAIN NAME, profile PROFILE` and the cookie expiry date. `--path` picks one of several cookies with the same name. With several profiles, the cookie that expires last; `--profile` picks a profile |
 | `secret cookie pull DOMAIN --all --as SECRET [--profile ID]` | store all persistent Safari cookies of DOMAIN as one cookie jar |
@@ -379,6 +400,7 @@ loader that replaces `secret:NAME` with the value after `source`, for example on
 | A process reads secrets without the human | Secure Enclave: the key works only after `.userPresence`; the system asks Touch ID for any process with any signature; the access log | in grace the helper agent answers any process of the owner; grace is 30 idle minutes, 8 hours at most; a screen lock, sleep and `secret lock` end it; a lease (`secret lease`) is an explicit list you approved with Touch ID, up to 24 hours, and survives a screen lock and sleep: the agent can read those names while you are away; YOLO mode (`secret yolo on`) is your explicit choice to drop this question: then any process of the owner reads every secret until `yolo off`, `lock` or a restart |
 | Replaced key item of the store | the helper reads the item only silently; a changed item is an error without a dialog; `touchid repair` restores it from the file after Touch ID | a program of the owner can replace both the item and the file with its own key; `repair` with a touch accepts it |
 | Loss of the keychain or the Mac | `secret export`: AES-256-CBC, PBKDF2 600 000 iterations, sha256 inside | nobody can recover the keychain password or the backup password |
+| A value goes to Passwords | the value goes to the helper on stdin, then over a pipe to a browser without a window, encrypted (SRP and AES-GCM) to the Passwords helper of macOS; the pairing code is new for each run and only a human types it; the temporary profile is deleted | the value is in the memory of the browser process for the time of the command |
 | A value stays on the clipboard | `copy` clears the clipboard after 30 seconds | clipboard managers can keep the value in their history |
 
 **Secure Enclave store.** The helper `build/secret-vault` keeps one file. AES-GCM under the

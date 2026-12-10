@@ -1,5 +1,17 @@
 <!--
 Sync Impact Report
+- Version: 3.1.0 → 3.2.0 (MINOR: principles I-III, `secret passwords`)
+- Added: `secret passwords` writes a secret to the Passwords app of macOS (iCloud Keychain) and
+  compares the two. macOS gives no API for this to an app without Apple entitlements. The command
+  starts an installed browser that the Passwords helper of macOS accepts (Chrome, Brave, Edge and
+  others), headless with a temporary profile and a small extension of the repository. The
+  extension talks to the helper over its native messaging protocol. The person types the pairing
+  code that macOS shows in a window of the command, for each run. The window shows the names.
+  YOLO does not remove it: there is no stored session.
+- Reason: the owner asked to keep passwords in the store and in Passwords the same (2026-12-10).
+  Research: `specs/046-passwords-sync/research.md`.
+
+Previous report:
 - Version: 3.0.0 → 3.1.0 (MINOR: principle II, YOLO mode)
 - Added: YOLO mode, off by default. Only the owner turns it on, with one new Touch ID. Then the
   agent reads every secret and pushes with `secret gh` without a confirmation, with no term, also
@@ -160,7 +172,9 @@ A value never goes in process arguments (`argv` is visible in `ps`): to `securit
 through the stdin of `security -i`, to the helper through stdin or a pipe. Logs, error messages,
 tests and documents contain the names of secrets, not values. A new command that shows a value is
 a deviation. Record it in the `plan.md` of the feature. `secret gh` gives the value only to the
-stdin of `gh secret set`.
+stdin of `gh secret set`. `secret passwords` gives the value only to the stdin of its helper. The
+helper gives it over a pipe to the browser it started, and the extension sends it encrypted to
+the Passwords helper of macOS. The value goes to no file and no browser storage.
 
 ### II. The person confirms input and access
 The person types a new value in a hidden field (terminal or macOS window), not in the agent's
@@ -171,6 +185,10 @@ keychain password. The command gives no way around these steps, except YOLO mode
 The person confirms each push of a value to an external service (`secret gh`) in a macOS window.
 The window shows the secret, the name in GitHub and the `gh` flags. Without the window the command
 fails.
+
+`secret passwords` needs the pairing code that macOS shows for each run. The person types it in a
+window of the command. The window shows the names of the secrets. Cancel stops the command before
+a value goes out. There is no stored session, so YOLO does not remove this window.
 
 In the Secure Enclave store, a public key from the Secure Enclave encrypts each value. Its private
 key works only after `.userPresence`: Touch ID, Apple Watch or the Mac password. A write needs no
@@ -204,8 +222,10 @@ Enclave store.
 
 ### III. Only what macOS has
 The command works on `bash` 3.2 and the system tools of macOS (`security`, `osascript`, `perl`,
-`xxd`, `pbcopy`). It needs no Homebrew packages, Python libraries or network. Exception:
-`secret gh` needs `gh` and the network. A compiled helper is allowed only if its source is in the
+`xxd`, `pbcopy`). It needs no Homebrew packages, Python libraries or network. Exceptions:
+`secret gh` needs `gh` and the network. `secret passwords` needs an installed browser that the
+Passwords helper of macOS accepts (Chrome, Brave, Edge and others, the list is in the signature of
+the helper). Without it, only this command fails. A compiled helper is allowed only if its source is in the
 repository and `swiftc` from the Command Line Tools builds it. If the helper is not built, the
 command works without the helper features.
 
@@ -283,4 +303,4 @@ The constitution is above verbal agreements. Record a deviation in the `plan.md`
 the section "Complexity Tracking", with the reason. A change of the constitution is a separate
 commit with a new version.
 
-**Version**: 3.1.0 | **Ratified**: 2026-10-02 | **Last Amended**: 2026-11-20
+**Version**: 3.2.0 | **Ratified**: 2026-10-02 | **Last Amended**: 2026-12-10
