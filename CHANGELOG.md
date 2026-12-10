@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.12.0](https://github.com/secretbar/secretbar/compare/v1.11.0...v1.12.0) (2026-12-10)
+
+
+### Features
+
+* **passwords:** add secret passwords push, status and pull ([43d4473](https://github.com/secretbar/secretbar/commit/43d4473e07868f180efd06fab4de510664b7e46c))
+* **passwords:** sync secrets with the Passwords app ([0ce57f7](https://github.com/secretbar/secretbar/commit/0ce57f79dbaafda2cebe733df528ec7418d3d3ca))
+
+
+### Bug Fixes
+
+* avoid grep -q at the end of a pipe under pipefail ([e38ebf2](https://github.com/secretbar/secretbar/commit/e38ebf25fdfee23c3061aa361f11253fcca4acfc))
+* **passwords:** send the url with each item message ([e67ebe1](https://github.com/secretbar/secretbar/commit/e67ebe11fd2c5de06094a694f30cd605378116b5))
+
 ## [1.11.0](https://github.com/secretbar/secretbar/compare/v1.10.0...v1.11.0) (2026-12-02)
 
 
