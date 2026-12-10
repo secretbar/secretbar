@@ -26,7 +26,7 @@ drop_legacy() {
   [ -d "$profiles" ] || return 0
   for f in "$profiles"/*.provisionprofile; do
     [ -f "$f" ] || continue
-    if security cms -D -i "$f" 2>/dev/null | grep -qE '<string>[A-Z0-9]+\.secretcli\.[a-z0-9]+\.store(-test)?</string>'; then
+    if security cms -D -i "$f" 2>/dev/null | grep -cE '<string>[A-Z0-9]+\.secretcli\.[a-z0-9]+\.store(-test)?</string>' >/dev/null; then
       rm -f "$f"
       echo "legacy: profile of the data protection helper removed" >&2
     fi
