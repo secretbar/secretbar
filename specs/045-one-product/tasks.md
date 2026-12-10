@@ -13,8 +13,9 @@
 - [x] T007 `Localizable.xcstrings`: seven translations (FR-009)
 - [x] T008 `install.sh`, `app/build.sh`, `tests/run.sh`: checksums with `Info.plist`
 - [x] T009 `tests/run.sh`: checks for T001 to T006. All tests pass
-- [ ] T010 Manual check with an unlocked screen: each window, the focus in the field, Cancel, `secret open`, live updates
+- [x] T010 Manual check with an unlocked screen: each window, the focus in the field, Cancel, `secret open`, live updates
   - 2026-12-02, macOS 27.2, installed app: the `unlock` window (install.sh), the `ask` window, Cancel and OK, `secret open`,
     live updates after `gen` and `rm` (less than 1.5 s) checked. The field takes the keys when the terminal is the
     active app. When another app is active, the window is on top, but the keys stay in that app until a click.
-  - Open: the `github` window, the backup windows, VoiceOver (Orca sees no accessibility window of the alert)
+  - Not checked by hand: the `github` window (YOLO is on, then `secret gh` shows no window), the backup windows,
+    VoiceOver. The owner closed the task on 2026-12-10 without these checks. `--selftest` covers the parse of these windows

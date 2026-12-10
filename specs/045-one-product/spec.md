@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-29
 
-**Status**: Implemented 2026-11-29, tests/run.sh 623 pass, the manual check T010 is open
+**Status**: Implemented 2026-11-29, tests/run.sh 623 pass. T010 closed 2026-12-10, some windows not checked by hand (see `tasks.md`)
 
 **Input**: The owner asked (2026-11-29) for a better link between the command and the app. The
 owner sees "some sh script" and other technical names. All parts must feel like one product.
