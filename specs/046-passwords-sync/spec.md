@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-10
 
-**Status**: In progress
+**Status**: Released in 1.12.0 (2026-12-10), all tasks done
 
 **Input**: The owner asked for a sync with the native Passwords app (iCloud Keychain). One command
 writes a password from the store to Passwords. The two copies stay the same. A check of the

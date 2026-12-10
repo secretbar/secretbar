@@ -17,4 +17,4 @@
 - [x] T011 `tests/run.sh`: checks of T003 to T010 on a fake helper and the test build. All tests pass
 - [x] T012 `tests/passwords-live.sh`: a live run only with `SECRET_PASSWORDS_LIVE=1`. Run 2026-12-10: 4 passed (push, status in sync, pull, no value in the log). The first run found that the helper of macOS stops when a message has no `url`
 - [x] T013 `README.md`, `README.ru.md`, `docs/claude-md-secrets.md`
-- [ ] T014 Manual check: `push`, `status`, `pull` against the real Passwords with a test secret, the code window, Cancel. Done 2026-12-10 with a temporary keychain (T012) and the window with key events (T009). Open: the same with the Secure Enclave store after install, because the worktree has no build of the store helper
+- [x] T014 Manual check: `push`, `status`, `pull` against the real Passwords with a test secret, the code window, Cancel. Done 2026-12-10: `pull` with a temporary keychain (T012), the window with key events (T009), `push` (updated) and `status` (in sync) with the Secure Enclave store after `brew install` of 1.12.0; the test secret is removed
