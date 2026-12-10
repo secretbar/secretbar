@@ -599,6 +599,9 @@ extension ActivityEntry {
     static let operations = ["run": String(localized: "run"), "get": String(localized: "read"), "copy": String(localized: "copy"),
                              "export": String(localized: "backup"), "restore": String(localized: "restore"),
                              "migrate": String(localized: "migration"), "gh": String(localized: "push to GitHub"),
+                             "passwords-push": String(localized: "send to Passwords"),
+                             "passwords-status": String(localized: "compare with Passwords"),
+                             "passwords-pull": String(localized: "take from Passwords"),
                              "lease": String(localized: "lease"), "lease-revoke": String(localized: "Lease revoked"),
                              "yolo-on": String(localized: "YOLO is on"), "yolo-off": String(localized: "YOLO off")]
 

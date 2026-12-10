@@ -7,6 +7,7 @@ struct DialogRequest: Equatable {
     let title: String
     let text: String
     let input: Bool
+    var code = false
 
     static func parse(_ args: [String]) -> DialogRequest? {
         func at(_ i: Int) -> String { i < args.count ? args[i] : "" }
@@ -26,8 +27,83 @@ struct DialogRequest: Equatable {
             let name = String(localized: "Name in GitHub: \(at(2))")
             return DialogRequest(title: String(localized: "Send the value of \(at(1)) to GitHub?"),
                                  text: at(3).isEmpty ? name : name + "\n" + at(3), input: false)
+        case "passwords" where args.count > 2 && args.dropFirst(2).allSatisfy(Parse.validName):
+            let names = args.dropFirst(2).joined(separator: ", ")
+            let what: String
+            switch at(1) {
+            case "push": what = String(localized: "Send \(names) to Passwords")
+            case "status": what = String(localized: "Compare \(names) with Passwords")
+            case "pull": what = String(localized: "Take \(names) from Passwords")
+            default: return nil
+            }
+            return DialogRequest(title: String(localized: "Enter the code that macOS shows"), text: what, input: true, code: true)
         default: return nil
         }
+    }
+}
+
+// Six cells for the pairing code of Passwords (046). The code is new for each run, so the field
+// shows the digits.
+final class CodeField: NSView {
+    static let length = 6
+    var digits = "" { didSet { needsDisplay = true; setAccessibilityValue(digits); onChange?(digits) } }
+    var onChange: ((String) -> Void)?
+    private let cell = NSSize(width: 36, height: 44), gap: CGFloat = 6, middle: CGFloat = 18
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.textField)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: CGFloat(Self.length) * cell.width + CGFloat(Self.length - 2) * gap + middle, height: cell.height)
+    }
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+
+    func add(_ s: String) {
+        let d = s.filter { $0.isASCII && $0.isNumber }
+        digits = String((digits + d).prefix(Self.length))
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let s = event.charactersIgnoringModifiers ?? ""
+        if s == "\u{7f}" || event.keyCode == 51 {
+            if !digits.isEmpty { digits.removeLast() }
+        } else if !s.isEmpty, s.allSatisfy({ $0.isASCII && $0.isNumber }), event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            add(s)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    @objc func paste(_ sender: Any?) { add(NSPasteboard.general.string(forType: .string) ?? "") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let chars = Array(digits)
+        let focused = window?.firstResponder === self
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 24, weight: .medium)
+        for i in 0..<Self.length {
+            let x = CGFloat(i) * (cell.width + gap) + (i >= Self.length / 2 ? middle - gap : 0)
+            let r = NSRect(x: x, y: 0, width: cell.width, height: cell.height).insetBy(dx: 1, dy: 1)
+            let box = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+            NSColor.textBackgroundColor.setFill()
+            box.fill()
+            let current = focused && i == min(chars.count, Self.length - 1)
+            (current ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
+            box.lineWidth = current ? 2 : 1
+            box.stroke()
+            guard i < chars.count else { continue }
+            let s = NSAttributedString(string: String(chars[i]), attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+            let size = s.size()
+            s.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+        }
+        let dashX = CGFloat(Self.length / 2) * (cell.width + gap) - gap + (middle - 8) / 2
+        NSColor.tertiaryLabelColor.setFill()
+        NSBezierPath(roundedRect: NSRect(x: dashX, y: cell.height / 2 - 1, width: 8, height: 2), xRadius: 1, yRadius: 1).fill()
     }
 }
 
@@ -49,7 +125,24 @@ enum Dialog {
         let accept = alert.addButton(withTitle: request.input ? String(localized: "OK") : String(localized: "Send"))
         alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1b}"
         var field: NSSecureTextField?
-        if request.input {
+        var codeField: CodeField?
+        if request.code {
+            let f = CodeField(frame: .zero)
+            f.frame = NSRect(origin: .zero, size: f.intrinsicContentSize)
+            f.setAccessibilityLabel(request.title)
+            accept.isEnabled = false
+            // The sixth digit sends the code, as the windows of macOS do.
+            f.onChange = { d in
+                accept.isEnabled = d.count == CodeField.length
+                if d.count == CodeField.length {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        if f.digits.count == CodeField.length { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+                    }
+                }
+            }
+            alert.accessoryView = f
+            codeField = f
+        } else if request.input {
             let f = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
             f.setAccessibilityLabel(request.title)
             alert.accessoryView = f
@@ -58,13 +151,14 @@ enum Dialog {
         // Return accepts a typed value, but it does not send one
         accept.keyEquivalent = request.input ? "\r" : ""
         alert.layout()
-        alert.window.initialFirstResponder = field
+        alert.window.initialFirstResponder = codeField ?? field
         // The panel takes the keys also when the system keeps the terminal active, so a password
         // does not go into the terminal.
         (alert.window as? NSPanel)?.styleMask.insert(.nonactivatingPanel)
         alert.window.level = .modalPanel
         app.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return 1 }
+        if let f = codeField { FileHandle.standardOutput.write(Data(f.digits.utf8)) }
         if let f = field { FileHandle.standardOutput.write(Data(f.stringValue.utf8)) }
         return 0
     }

@@ -817,6 +817,8 @@ enum SelfTest {
         check("dialog: unknown kinds are refused", DialogRequest.parse([]) == nil && DialogRequest.parse(["get", "A"]) == nil
               && DialogRequest.parse(["password"]) == nil && DialogRequest.parse(["ask", "A B"]) == nil && DialogRequest.parse(["github", "A"]) == nil)
         check("dialog: ask has a hidden field and the name", { let r = DialogRequest.parse(["ask", "SHOP_KEY", "the text"]); return r?.input == true && r?.title.contains("SHOP_KEY") == true && r?.text == "the text" }())
+        check("dialog: passwords asks for the code and shows the names", { let r = DialogRequest.parse(["passwords", "push", "SHOP_KEY", "BILLING_KEY"]); return r?.code == true && r?.input == true && r?.text.contains("SHOP_KEY, BILLING_KEY") == true }())
+        check("dialog: passwords refuses a bad action or name", DialogRequest.parse(["passwords", "push"]) == nil && DialogRequest.parse(["passwords", "delete", "A"]) == nil && DialogRequest.parse(["passwords", "pull", "a b"]) == nil)
         check("dialog: github shows the target", { let r = DialogRequest.parse(["github", "SHOP_KEY", "DEPLOY", "-R o/r"]); return r?.input == false && r?.title.contains("SHOP_KEY") == true && r?.text.contains("DEPLOY") == true && r?.text.contains("-R o/r") == true }())
         let refs = Parse.references("A=secret:X_ONE\nB=plain\nexport C=secret:Y.two-3\n")
         check("references", refs.map(\.name) == ["X_ONE", "Y.two-3"])
