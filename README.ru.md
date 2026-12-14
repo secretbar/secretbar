@@ -224,6 +224,7 @@ HttpOnly cookie без срока. Safari не пишет её на диск, п
 secret cookie pull shop.example.com --all --as SHOP_SESSION     # persistent cookie, один jar
 some-exporter | secret cookie import --as SHOP_SESSION          # jar из stdin (его будет вызывать расширение Safari)
 secret cookie ls --jar SHOP_SESSION        # имя, домен, флаги, срок; значений нет
+secret cookie orca SHOP_SESSION           # jar в новую вкладку браузера Orca
 secret run --mask --cookie-jar SHOP_SESSION --update -- \
   sh -c 'curl -s -b "$SECRET_COOKIE_JAR" -c "$SECRET_COOKIE_JAR" https://shop.example.com/MainPage.aspx'
 ```
@@ -290,6 +291,7 @@ secret run --mask --cookie-jar SHOP_SESSION --update -- \
 | `secret cookie bridge token\|start\|stop` | loopback-демон для расширения Safari: `token` печатает токен спаривания (создаёт `bridge.json`, 0600), `start` и `stop` запускают и останавливают демон |
 | `secret cookie import --as SECRET [--domain D] [--replace]` | прочитать cookie-jar в формате Netscape из stdin и записать как cookie-jar SECRET (base64); источник для session-only cookie — расширение Safari. Если SECRET уже есть, cookie сливаются со старыми (ключ `domain|path|name`, новый побеждает); слияние читает SECRET, поэтому просит Touch ID. `--replace` перезаписывает и SECRET не читает |
 | `secret cookie ls --jar SECRET` | список cookie в jar: имя, домен, флаги, срок; значений нет |
+| `secret cookie orca SECRET [--page ID] [--ua safari\|keep\|STRING]` | загрузить jar в браузер Orca: новая вкладка на сайте или вкладка ID. Значения идут через файл с правами 600, который сразу удаляется, и никогда через `argv`. Если в jar есть `cf_clearance`, вкладка шлёт User-Agent установленного Safari. Orca хранит эти cookie без HttpOnly, как сессионные |
 | `secret run --cookie-jar SECRET [--update] -- CMD` | записать jar во временный файл (права 600), путь в `$SECRET_COOKIE_JAR`, удалить после CMD; `--update` сохраняет изменения |
 | `secret mv [-f] OLD NEW` | переименовать со значением, комментарием и сроком |
 | `secret rm NAME` | удалить |

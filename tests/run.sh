@@ -1218,6 +1218,69 @@ SH
   unset JAR_PATH_OUT JAR_MODE_OUT
 }
 
+# --- 047: cookie orca with a stub of orca (it logs argv, keeps a copy of the cookie file and its mode)
+{
+  OD="$TMP/orca"; mkdir -p "$OD"
+  cat > "$OD/orca" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$ORCA_LOG"
+case "$1 $2" in
+  "tab create") echo '{"ok":true,"result":{"browserPageId":"page-1"}}' ;;
+  "exec --page")
+    [ "${ORCA_FAIL:-}" = exec ] && { echo '{"ok":false,"error":{"code":"browser_error"}}'; exit 1; }
+    f="${5##* }"; cp "$f" "$ORCA_COPY"; stat -f %Lp "$f" > "$ORCA_COPY.mode"; stat -f %Lp "$(dirname "$f")" > "$ORCA_COPY.dmode"
+    echo '{"ok":true,"result":{"set":true}}' ;;
+  *) echo '{"ok":true,"result":{}}' ;;
+esac
+EOF
+  chmod +x "$OD/orca"
+  mkdir -p "$OD/Safari.app/Contents"
+  plutil -create xml1 "$OD/Safari.app/Contents/Info.plist"
+  plutil -insert CFBundleShortVersionString -string 27.2.1 "$OD/Safari.app/Contents/Info.plist"
+  printf '# Netscape HTTP Cookie File\n#HttpOnly_.shop.test\tTRUE\t/\tTRUE\t1893456000\tcf_clearance\tCFVAL-5555\n#HttpOnly_www.shop.test\tFALSE\t/\tTRUE\t0\tsid\tSIDVAL-6666\n.shop.test\tTRUE\t/\tFALSE\t0\tpref\tPREFVAL-7777\n' > "$OD/cf.jar"
+  s cookie import --as OR_CF < "$OD/cf.jar" >/dev/null 2>&1
+  echo plain-orca-value | s set -c 'not a jar' OR_PLAIN 2>/dev/null
+  orc() { rm -f "$OD/log" "$OD/copy"*; ORCA_LOG="$OD/log" ORCA_COPY="$OD/copy" SECRET_ORCA="$OD/orca" SECRET_SAFARI_APP="$OD/Safari.app" "$SECRET" cookie orca "$@"; }
+  orc OR_CF > "$OD/out" 2>&1; rc=$?
+  check "047: orca: exit 0 and a summary line" bash -c "[ $rc = 0 ] && grep -qx 'orca: OR_CF, 3 cookies to page page-1' '$OD/out'"
+  check "047: orca: a new tab on the shortest domain" grep -qx 'tab create --url https://shop.test/ --json' "$OD/log"
+  check "047: orca: cookies go from a file, by page" grep -qE '^exec --page page-1 --command cookies set --curl /.*/secret-orca\.[A-Za-z0-9]+/cookies\.json --json$' "$OD/log"
+  check "047: orca: the file is 0600 in a 0700 folder" bash -c "[ \$(cat '$OD/copy.mode') = 600 ] && [ \$(cat '$OD/copy.dmode') = 700 ]"
+  check "047: orca: the folder is gone after the run" bash -c "d=\$(sed -n 's/.*--curl \\(.*\\)\\/cookies.json.*/\\1/p' '$OD/log'); [ -n \"\$d\" ] && [ ! -e \"\$d\" ]"
+  check "047: orca: the file has each cookie with its attributes" test -s "$OD/copy"
+  check "047: orca: each cookie keeps its attributes in the file" perl -MJSON::PP -0777 -ne 'my %c = map { $_->{name} => $_ } @{decode_json($_)}; exit !($c{cf_clearance}{value} eq "CFVAL-5555" && $c{cf_clearance}{httpOnly} && $c{cf_clearance}{secure} && $c{cf_clearance}{expires} == 1893456000 && $c{cf_clearance}{domain} eq ".shop.test" && $c{sid}{domain} eq "www.shop.test" && !exists $c{sid}{expires} && !$c{pref}{httpOnly} && $c{pref}{value} eq "PREFVAL-7777")' "$OD/copy"
+  check "047: orca: no value in argv or the output" bash -c "! grep -q -e CFVAL -e SIDVAL -e PREFVAL '$OD/log' '$OD/out'"
+  check "047: orca: cf_clearance gives the Safari User-Agent" grep -qF 'set headers --page page-1 --headers {"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"} --json' "$OD/log"
+  check "047: orca: the page loads again at the end" bash -c "tail -1 '$OD/log' | grep -qx 'reload --page page-1 --json'"
+  check "047: orca: the note about HttpOnly and session cookies" grep -qF 'without HttpOnly, as session cookies' "$OD/out"
+  check "047: orca: audit line" bash -c "tail -1 '$SECRET_LOG' | grep -q 'OR_CF' && tail -1 '$SECRET_LOG' | grep -q orca"
+  orc OR_CF --ua keep >/dev/null 2>&1
+  check "047: orca: --ua keep sets no header" bash -c "! grep -q 'set headers' '$OD/log'"
+  orc OR_CF --ua 'Shop/1.0' >/dev/null 2>&1
+  check "047: orca: --ua STRING" grep -qF -e '--headers {"User-Agent":"Shop/1.0"}' "$OD/log"
+  orc OR_CF --page abc-123 >/dev/null 2>&1
+  check "047: orca: --page uses that tab" bash -c "! grep -q 'tab create' '$OD/log' && grep -q '^exec --page abc-123 ' '$OD/log'"
+  check "047: orca: a bad page ID is refused" bash -c "! ORCA_LOG='$OD/log2' SECRET_ORCA='$OD/orca' '$SECRET' cookie orca OR_CF --page 'a;b' 2>/dev/null && [ ! -e '$OD/log2' ]"
+  orc LJ_A >/dev/null 2>&1
+  check "047: orca: a jar without cf_clearance sets no header" bash -c "grep -q '^exec ' '$OD/log' && ! grep -q 'set headers' '$OD/log'"
+  orc OR_PLAIN > "$OD/out" 2>&1; rc=$?
+  check "047: orca: a secret that is not a jar is refused, Orca gets nothing" bash -c "[ $rc != 0 ] && grep -q 'secret cookie pull DOMAIN --all' '$OD/out' && [ ! -e '$OD/log' ]"
+  ORCA_FAIL=exec orc OR_CF > "$OD/out" 2>&1; rc=$?
+  check "047: orca: a failed load exits non-zero and removes the folder" bash -c "[ $rc != 0 ] && d=\$(sed -n 's/.*--curl \\(.*\\)\\/cookies.json.*/\\1/p' '$OD/log'); [ -n \"\$d\" ] && [ ! -e \"\$d\" ] && grep -q 'Orca did not take the cookies' '$OD/out'"
+  n0=$(wc -l < "$SECRET_LOG")
+  out="$(SECRET_ORCA="$OD/none" "$SECRET" cookie orca OR_CF 2>&1)"; rc=$?
+  check "047: orca: no Orca stops before the read" bash -c "[ $rc != 0 ] && [[ '$out' == *'orca not found'* ]] && [ \$(wc -l < '$SECRET_LOG') = $n0 ]"
+  orca_hb() { hook "$1"; [ $? -eq 2 ]; }
+  for c in 'orca cookie get --json' 'orca cookie get --url https://shop.test/' 'orca exec --command "cookies"' "orca exec --page p --command 'cookies get'" \
+           'orca eval --expression "document.cookie"' "orca eval --expression \"document['cookie']\"" 'orca exec --command "eval document.cookie"'; do
+    check "047: hook blocks: $c" orca_hb "$c"
+  done
+  for c in 'orca exec --page p --command "cookies set --curl /tmp/f.json"' 'orca exec --command "cookies clear"' \
+           'orca goto --url https://shop.test/' 'secret cookie orca SHOP_COOKIES --ua keep'; do
+    check "047: hook passes: $c" hook "$c"
+  done
+}
+
 # --- 012: SecretBar. Parse of command output (--selftest); binary without entitlements and without keychain calls
 APP_SUM="$(cat "$ROOT"/app/SecretBar/*.swift "$ROOT/app/SecretBar.xcodeproj/project.pbxproj" "$ROOT"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$ROOT/app/SecretBar/Localizable.xcstrings" "$ROOT/app/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1)"
 if [ ! -x "$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar" ] || [ "$(cat "$ROOT/build/SecretBar.src-sha256" 2>/dev/null)" != "$APP_SUM" ]; then

@@ -121,6 +121,11 @@ meaning with the on-device model of macOS 27. Check the names that it gives in `
   Wrap it in `sh -c '...'`: `$SECRET_COOKIE_JAR` must be expanded by the command, not by the shell that starts `secret run`.
   The jar goes to a temp file (mode 600) that is deleted after the command; `--update` saves new
   cookies back. Do NOT read `$SECRET_COOKIE_JAR` with `cat`, `cp` and the like: the hook stops it.
+- To use a jar in the Orca browser, run `secret cookie orca NAME`. It opens a tab on the site and
+  prints the page ID. Use that tab with `orca goto --page ID`, `orca click` and the like. With
+  `cf_clearance` in the jar, the tab sends the User-Agent of Safari, because Cloudflare binds the
+  cookie to it. Do NOT read the cookies back with `orca cookie get`, `cookies` in `orca exec` or
+  `document.cookie`: the hook stops it.
 
 ## Rules
 
