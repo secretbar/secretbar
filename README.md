@@ -228,6 +228,7 @@ Safari files.
 secret cookie pull shop.example.com --all --as SHOP_SESSION     # persistent cookies, one jar
 some-exporter | secret cookie import --as SHOP_SESSION          # a jar on stdin (the Safari extension will call this)
 secret cookie ls --jar SHOP_SESSION        # name, domain, flags, expiry; no values
+secret cookie orca SHOP_SESSION           # the jar into a new tab of the Orca browser
 secret run --mask --cookie-jar SHOP_SESSION --update -- \
   sh -c 'curl -s -b "$SECRET_COOKIE_JAR" -c "$SECRET_COOKIE_JAR" https://shop.example.com/MainPage.aspx'
 ```
@@ -293,6 +294,7 @@ the shell that runs `secret run` would expand it to empty too early.
 | `secret cookie bridge token\|start\|stop` | the loopback daemon for the Safari extension: `token` prints the pairing token (creates `bridge.json`, 0600), `start` and `stop` run and end the daemon |
 | `secret cookie import --as SECRET [--domain D] [--replace]` | read a Netscape cookie jar from stdin and store it as a cookie jar SECRET (base64); the Safari extension is the source for session-only cookies. If SECRET exists, the cookies are merged into it (key `domain|path|name`, the new one wins); the merge reads SECRET, so it asks for Touch ID. `--replace` overwrites and does not read SECRET |
 | `secret cookie ls --jar SECRET` | list the cookies of a jar: name, domain, flags, expiry; no values |
+| `secret cookie orca SECRET [--page ID] [--ua safari\|keep\|STRING]` | load the jar into the Orca browser: a new tab on the site, or the tab ID. The values go through a 0600 file that is deleted at once, never through `argv`. With `cf_clearance` in the jar, the tab sends the User-Agent of the installed Safari. Orca keeps the cookies without HttpOnly, as session cookies |
 | `secret run --cookie-jar SECRET [--update] -- CMD` | write the jar to a temp file (mode 600), path in `$SECRET_COOKIE_JAR`, delete it after CMD; `--update` saves changes back |
 | `secret mv [-f] OLD NEW` | rename with the value, comment and expiry date |
 | `secret rm NAME` | delete |
