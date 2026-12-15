@@ -1594,6 +1594,28 @@ check "042: a failed rehelper: the last line is the warning" bash -c "tail -1 '$
 inst042 0; rc=$?
 check "042: rehelper ok: exit code 0 and the new auth helper" bash -c "[ $rc = 0 ] && [ \"\$(cat '$IR/build/secret-auth')\" = new ] && ! grep -q 'kept the old build' '$IR/out'"
 
+# --- 048: SecretBar finds the command through the first link only (the brew opt link stays)
+if command -v swiftc >/dev/null 2>&1; then
+  P8="$TMP/p048"; mkdir -p "$P8/brew/Cellar/secretbar/1.0.0/libexec/bin" "$P8/brew/opt" "$P8/home/.local/bin" "$P8/repo/bin" "$P8/rel/.local/bin"
+  ln -s ../Cellar/secretbar/1.0.0 "$P8/brew/opt/secretbar"
+  : > "$P8/brew/Cellar/secretbar/1.0.0/libexec/bin/secret"; : > "$P8/repo/bin/secret"
+  ln -s "$P8/brew/opt/secretbar/libexec/bin/secret" "$P8/home/.local/bin/secret"
+  ln -s ../../../repo/bin/secret "$P8/rel/.local/bin/secret"
+  { echo 'import Foundation'; echo 'enum P {'
+    awk '/static func rootOf\(link:/{f=1} f{print} f&&/^    }$/{exit}' "$ROOT/app/SecretBar/Model.swift"
+    echo '}'; echo 'for a in CommandLine.arguments.dropFirst() { print(P.rootOf(link: a)) }'; } > "$P8/main.swift"
+  if swiftc -swift-version 5 "$P8/main.swift" -o "$P8/t" 2>/dev/null; then
+    "$P8/t" "$P8/home/.local/bin/secret" "$P8/rel/.local/bin/secret" "$P8/repo/bin/secret" > "$P8/out"
+    check "048: a brew link gives the opt folder, not the Cellar folder" bash -c "sed -n 1p '$P8/out' | grep -qx '$P8/brew/opt/secretbar/libexec'"
+    check "048: a relative link gives the repository root" bash -c "[ \"\$(cd \"\$(sed -n 2p '$P8/out')\" && pwd -P)\" = \"\$(cd '$P8/repo' && pwd -P)\" ]"
+    check "048: a plain file gives its root" bash -c "sed -n 3p '$P8/out' | grep -qx '$P8/repo'"
+  else
+    bad "048: the path code of SecretBar does not compile"
+  fi
+else
+  echo "skip  048: no swiftc"
+fi
+
 echo
 echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]
