@@ -103,15 +103,24 @@ struct CommandResult {
 
 // MARK: paths
 
-// Where the command lives. ~/.local/bin/secret is a symlink into the repository (install.sh), so
-// the repository root holds the helper and install.sh. SECRETBAR_ROOT overrides it.
+// Where the command lives. ~/.local/bin/secret is a symlink into the repository or into
+// $(brew --prefix)/opt/secretbar/libexec (install.sh), so that root holds the helper and
+// install.sh. SECRETBAR_ROOT overrides it. Only the first link is read (048): the opt link of
+// Homebrew stays the same after an upgrade, the Cellar folder behind it does not.
 enum Paths {
     static let home = NSHomeDirectory()
     static let root: String = {
         if let r = ProcessInfo.processInfo.environment["SECRETBAR_ROOT"], !r.isEmpty { return r }
-        let link = URL(fileURLWithPath: home + "/.local/bin/secret").resolvingSymlinksInPath()
-        return link.deletingLastPathComponent().deletingLastPathComponent().path
+        return rootOf(link: home + "/.local/bin/secret")
     }()
+    static func rootOf(link: String) -> String {
+        let url = URL(fileURLWithPath: link)
+        var target = url
+        if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: link) {
+            target = URL(fileURLWithPath: dest, relativeTo: url.deletingLastPathComponent()).standardizedFileURL
+        }
+        return target.deletingLastPathComponent().deletingLastPathComponent().path
+    }
     static var secret: String { root + "/bin/secret" }
     // The helper of the Secure Enclave store (017, 018).
     static var store: String { root + "/build/secret-vault" }
