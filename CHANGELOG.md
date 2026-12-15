@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.0](https://github.com/secretbar/secretbar/compare/v1.12.0...v1.13.0) (2026-12-15)
+
+
+### Features
+
+* **cookie:** load a cookie jar into the orca browser ([58b8d51](https://github.com/secretbar/secretbar/commit/58b8d513105e7b66b14d1f7f90a9a1debc8edd27))
+
 ## [1.12.0](https://github.com/secretbar/secretbar/compare/v1.11.0...v1.12.0) (2026-12-10)
 
 
