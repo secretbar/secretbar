@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/secretbar/secretbar/compare/v1.13.0...v1.13.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **app:** find the secret command through the first link only ([5acd0f9](https://github.com/secretbar/secretbar/commit/5acd0f98005112742994e99c7f28736c550f6e4e))
+
 ## [1.13.0](https://github.com/secretbar/secretbar/compare/v1.12.0...v1.13.0) (2026-12-15)
 
 
