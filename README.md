@@ -41,7 +41,7 @@ encrypts each value, and the value opens only after Touch ID or Apple Watch. The
 them into the environment of a process by name. A human types a value into a dialog with a hidden
 field, never into the chat with the agent. The agent works with names only.
 
-<p align="center"><img src="docs/img/main-dark.png" width="760" alt="SecretBar main window"></p>
+<p align="center"><img src="docs/img/main-light.png" width="760" alt="SecretBar main window"></p>
 
 ## Quick start
 

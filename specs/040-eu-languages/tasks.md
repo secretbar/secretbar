@@ -6,4 +6,5 @@
 - [x] T004 Extension `_locales` for the six languages
 - [x] T005 Check in `tests/run.sh`
 - [x] T006 SecretBar builds
-- [ ] T007 Manual check: the menu in German (date)
+- [x] T007 Manual check: the menu in German (date)
+  - 2026-12-18: `SecretBar --demo -AppleLanguages (de)`: the menu bar (Ablage, Bearbeiten, Darstellung, Geheimnis), the menu Geheimnis, the toolbar, the detail headings and the menu bar window are in German.
