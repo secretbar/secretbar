@@ -14,5 +14,6 @@
 - [x] T010 [US3] `site/`: page, animations, reduced motion, theme, phone
 - [x] T011 [US3] `.github/workflows/pages.yml`, Pages is on, the page opens. Lighthouse 2026-10-23: light theme 100/100/100/100, dark theme — performance 94, the rest 100
 - [x] T012 constitution 2.3.0, `CLAUDE.md` (release order)
-- [ ] T013 manual: the owner stores `HOMEBREW_TAP_TOKEN`, the release PR is merged, the formula is updated. 2026-10-23: PR #1 merged, v1.2.0 released, the tap CI passed. No token, the formula job skipped the step, formula 1.2.0 was updated by hand. Left: the token and a check of the automatic update on the next release
+- [x] T013 manual: the owner stores `HOMEBREW_TAP_TOKEN`, the release PR is merged, the formula is updated. 2026-10-23: PR #1 merged, v1.2.0 released, the tap CI passed. No token, the formula job skipped the step, formula 1.2.0 was updated by hand. Left: the token and a check of the automatic update on the next release
+  - 2026-12-18: `release.yml` updates the formula with the deploy key `HOMEBREW_TAP_DEPLOY_KEY`, no token. v1.13.0 and v1.13.1: the formula was updated by the workflow, the tap CI passed.
 - [x] T014 `install.sh`: a retry of `open` after -600 right after `pkill`, the install gets to the hook step. 2026-10-23: `./install.sh --claude-hook --app` on the owner's Mac — SecretBar from the new build is running
