@@ -2,10 +2,15 @@
 # Build SecretBar (012, 014) with Xcode: hardened runtime, no entitlements, no profile. The
 # signature: the Apple Development certificate of the owner when there is one (App Intents and
 # Spotlight need it, research 014 R15), else ad-hoc.
-#   app/build.sh OUTDIR
+#   app/build.sh OUTDIR | --hash
 # Writes OUTDIR/SecretBar.app and OUTDIR/SecretBar.src-sha256. Exit 2: no Xcode.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# the hash of all sources: install.sh and the tests compare it with OUTDIR/SecretBar.src-sha256
+src_hash() {
+  cat "$here"/SecretBar/*.swift "$here/SecretBar.xcodeproj/project.pbxproj" "$here"/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$here/SecretBar/Localizable.xcstrings" "$here/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1
+}
+[ "${1:-}" != --hash ] || { src_hash; exit 0; }
 out="${1:?OUTDIR}"
 if [ -z "${DEVELOPER_DIR:-}" ] && ! xcodebuild -version >/dev/null 2>&1 && [ -d /Applications/Xcode.app ]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -29,5 +34,5 @@ if [ -n "$cert" ]; then
   codesign -f -s "$cert" -o runtime --timestamp=none "$out/SecretBar.app" 2>/dev/null \
     || echo "app: Apple Development signature failed, ad-hoc kept" >&2
 fi
-cat "$here"/SecretBar/*.swift "$here/SecretBar.xcodeproj/project.pbxproj" "$here"/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$here/SecretBar/Localizable.xcstrings" "$here/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1 > "$out/SecretBar.src-sha256"
+src_hash > "$out/SecretBar.src-sha256"
 echo "$out/SecretBar.app"

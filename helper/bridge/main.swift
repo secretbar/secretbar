@@ -87,16 +87,27 @@ func runImport(name: String, jar: Data) -> Bool {
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     do { try p.run() } catch { return false }
-    inPipe.fileHandleForWriting.write(jar)
+    // The import can end before it reads all: an error of the write, not the end of the daemon.
+    let written: Void? = try? inPipe.fileHandleForWriting.write(contentsOf: jar)
     try? inPipe.fileHandleForWriting.close()
     p.waitUntilExit()
-    return p.terminationStatus == 0
+    return written != nil && p.terminationStatus == 0
+}
+
+// One read before the deadline; 0 when the time is over.
+func readSome(_ fd: Int32, _ chunk: inout [UInt8], until end: Date) -> Int {
+    let left = end.timeIntervalSinceNow
+    guard left > 0 else { return 0 }
+    var tv = timeval(tv_sec: Int(left), tv_usec: Int32((left - left.rounded(.down)) * 1_000_000))
+    if tv.tv_sec == 0 && tv.tv_usec == 0 { tv.tv_usec = 1000 }  // 0 means no limit
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    return read(fd, &chunk, chunk.count)
 }
 
 func handle(_ fd: Int32) {
     defer { close(fd) }
-    var tv = timeval(tv_sec: 15, tv_usec: 0)
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    // for the whole request, not for each read: a slow client must not hold a connection
+    let end = Date(timeIntervalSinceNow: 15)
     guard peerIsLoopback(fd) else { send(fd, 403, "forbidden"); return }
 
     var buf = Data()
@@ -104,7 +115,7 @@ func handle(_ fd: Int32) {
     let sep = Data("\r\n\r\n".utf8)
     var headEnd: Range<Data.Index>? = nil
     while headEnd == nil {
-        let n = read(fd, &chunk, chunk.count)
+        let n = readSome(fd, &chunk, until: end)
         if n <= 0 { send(fd, 400, "bad request"); return }
         buf.append(chunk, count: n)
         headEnd = buf.range(of: sep)
@@ -143,7 +154,7 @@ func handle(_ fd: Int32) {
     guard len <= maxBody else { send(fd, 413, "too large"); return }
     var body = Data(buf[headEnd!.upperBound...])
     while body.count < len {
-        let n = read(fd, &chunk, chunk.count)
+        let n = readSome(fd, &chunk, until: end)
         if n <= 0 { send(fd, 400, "short body"); return }
         body.append(chunk, count: n)
     }
@@ -189,11 +200,24 @@ _ = sigs
 print("listening on 127.0.0.1:\(port)")
 fflush(stdout)
 
-DispatchQueue.global().async {
+// A thread for each client: silent clients cannot use up the threads of the system queue. A limit
+// for their number.
+let clients = NSLock()
+var open = 0
+Thread.detachNewThread {
     while true {
         let c = accept(sock, nil, nil)
-        if c < 0 { continue }
-        DispatchQueue.global().async { handle(c) }
+        if c < 0 { usleep(10_000); continue }
+        let room = clients.withLock { () -> Bool in
+            guard open < 256 else { return false }
+            open += 1
+            return true
+        }
+        guard room else { close(c); continue }
+        Thread.detachNewThread {
+            handle(c)
+            clients.withLock { open -= 1 }
+        }
     }
 }
 dispatchMain()

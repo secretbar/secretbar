@@ -21,6 +21,13 @@ function buildJar(cookies) {
   return lines.join('\n') + '\n';
 }
 
+// The union of several cookie lists, each cookie once.
+function mergeCookies(lists) {
+  const all = new Map();
+  for (const c of lists.flat()) all.set(JSON.stringify([c.domain, c.path, c.name]), c);
+  return [...all.values()];
+}
+
 async function send() {
   const btn = document.getElementById('send');
   btn.disabled = true;
@@ -38,8 +45,10 @@ async function send() {
       return;
     }
     const host = new URL(tab.url).hostname;
-    // A domain match includes the subdomains and the parent-domain cookies of the host.
-    const cookies = await browser.cookies.getAll({ domain: host });
+    // The domain query of Safari gives the host and its subdomains. The cookies of the parent
+    // domain, often the login, come only with the url (055).
+    const cookies = mergeCookies(await Promise.all([
+      browser.cookies.getAll({ url: tab.url }), browser.cookies.getAll({ domain: host })]));
     if (!cookies.length) {
       show(t('errNoCookies', [host]), false);
       return;

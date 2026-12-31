@@ -106,16 +106,6 @@ passwords_build() {
 
 drop_legacy
 [ $legacy_only -eq 0 ] || exit 0
-src="$root/bin/secret"
-dst="$HOME/.local/bin/secret"
-mkdir -p "$(dirname "$dst")"
-if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-  mv "$dst" "$dst.bak"
-  echo "old file moved to $dst.bak" >&2
-fi
-ln -sfn "$src" "$dst"
-echo "installed: $dst -> $src" >&2
-
 # Helper: ad-hoc signature with hardened runtime. Its items are bound to the cdhash, so a new build
 # gets the items from the old one before it replaces it (secret __rehelper).
 helper="$root/build/secret-auth"
@@ -158,19 +148,49 @@ cookies_build || true
 bridge_build || true
 passwords_build || true
 
+# The link comes after the builds (055): with the Secure Enclave store on, a root without the store
+# helper cannot read a secret, so the old install stays in use.
+src="$root/bin/secret"
+dst="$HOME/.local/bin/secret"
+mkdir -p "$(dirname "$dst")"
+if [ ! -x "$root/build/secret-vault" ] && [ "$(cat "$HOME/.local/state/secret/store" 2>/dev/null)" = vault ]; then
+  warn="${warn:+$warn; }the helper of the Secure Enclave store is not built, $dst was not changed"
+else
+  if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+    mv "$dst" "$dst.bak"
+    echo "old file moved to $dst.bak" >&2
+  fi
+  ln -sfn "$src" "$dst"
+  echo "installed: $dst -> $src" >&2
+fi
+
+# Copies build/NAME.app to DEST. The old app goes only when the new copy is complete (055).
+install_app() {
+  local name="$1" dest="$2" other="$HOME/Applications/$1.app"
+  mkdir -p "$(dirname "$dest")"
+  rm -rf "$dest.new"
+  if ! ditto "$root/build/$name.app" "$dest.new"; then
+    rm -rf "$dest.new"
+    warn="${warn:+$warn; }$name.app was not copied to $dest"
+    return 1
+  fi
+  [ "$name" != SecretBar ] || pkill -x SecretBar 2>/dev/null || true
+  rm -rf "$dest"
+  mv "$dest.new" "$dest"
+  [ "$dest" = "$other" ] || rm -rf "$other"
+}
+
 dest="/Applications/SecretBar.app"
 [ -w /Applications ] || dest="$HOME/Applications/SecretBar.app"
 if [ $app -eq 1 ] || [ -d "$dest" ] || [ -d "$HOME/Applications/SecretBar.app" ]; then
-  [ "$dest" = "$HOME/Applications/SecretBar.app" ] || rm -rf "$HOME/Applications/SecretBar.app"
-  sum="$(cat "$root"/app/SecretBar/*.swift "$root/app/SecretBar.xcodeproj/project.pbxproj" "$root"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$root/app/SecretBar/Localizable.xcstrings" "$root/app/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1)"
+  sum="$("$root/app/build.sh" --hash)" || sum=""
   if [ -d "$root/build/SecretBar.app" ] && [ "$(cat "$root/build/SecretBar.src-sha256" 2>/dev/null)" = "$sum" ] \
       && codesign --verify --strict "$root/build/SecretBar.app" 2>/dev/null || "$root/app/build.sh" "$root/build" >/dev/null; then
-    mkdir -p "$HOME/Applications"
-    pkill -x SecretBar 2>/dev/null || true
-    rm -rf "$dest" && ditto "$root/build/SecretBar.app" "$dest"
-    # Right after pkill, LaunchServices can answer -600; set -e must not stop the hook step below.
-    open "$dest" 2>/dev/null || { sleep 2; open "$dest"; } || echo "app: open $dest by hand" >&2
-    echo "app: $dest" >&2
+    if install_app SecretBar "$dest"; then
+      # Right after pkill, LaunchServices can answer -600; set -e must not stop the hook step below.
+      open "$dest" 2>/dev/null || { sleep 2; open "$dest"; } || echo "app: open $dest by hand" >&2
+      echo "app: $dest" >&2
+    fi
   else
     echo "app: build failed (Xcode needed)" >&2
   fi
@@ -181,14 +201,13 @@ fi
 extdest="/Applications/SecretBarCookies.app"
 [ -w /Applications ] || extdest="$HOME/Applications/SecretBarCookies.app"
 if [ $app -eq 1 ] || [ -d "$extdest" ] || [ -d "$HOME/Applications/SecretBarCookies.app" ]; then
-  [ "$extdest" = "$HOME/Applications/SecretBarCookies.app" ] || rm -rf "$HOME/Applications/SecretBarCookies.app"
-  sum="$(cat "$root"/app/extension/manifest.json "$root"/app/extension/*.html "$root"/app/extension/*.js "$root"/app/extension/icons/* | shasum -a 256 | cut -d' ' -f1)"
+  sum="$("$root/app/extension/build.sh" --hash)" || sum=""
   if [ -d "$root/build/SecretBarCookies.app" ] && [ "$(cat "$root/build/SecretBarCookies.src-sha256" 2>/dev/null)" = "$sum" ] \
       && codesign --verify --strict "$root/build/SecretBarCookies.app" 2>/dev/null || "$root/app/extension/build.sh" "$root/build" >/dev/null; then
-    mkdir -p "$HOME/Applications"
-    rm -rf "$extdest" && ditto "$root/build/SecretBarCookies.app" "$extdest"
-    open "$extdest" 2>/dev/null || true
-    echo "safari extension: $extdest (enable it in Safari > Settings > Extensions, then pair the token)" >&2
+    if install_app SecretBarCookies "$extdest"; then
+      open "$extdest" 2>/dev/null || true
+      echo "safari extension: $extdest (enable it in Safari > Settings > Extensions, then pair the token)" >&2
+    fi
   else
     echo "safari extension: build failed (Xcode needed)" >&2
   fi

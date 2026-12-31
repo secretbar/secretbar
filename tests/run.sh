@@ -25,7 +25,10 @@ if [ $have_swift -eq 1 ]; then
   build secret-auth swiftc -swift-version 5 -typecheck -D SECRET_TEST "$ROOT/helper/secret-auth.swift" &
   wait
 fi
-[ $have_xcode -eq 0 ] || build SecretBar "$ROOT/app/build.sh" "$ROOT/build"
+if [ $have_xcode -eq 1 ] && { [ ! -x "$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar" ] \
+    || [ "$(cat "$ROOT/build/SecretBar.src-sha256" 2>/dev/null)" != "$("$ROOT/app/build.sh" --hash)" ]; }; then
+  build SecretBar "$ROOT/app/build.sh" "$ROOT/build"
+fi
 for f in "$OUT"/broken-*; do [ ! -e "$f" ] || broken=$((broken + 1)); done
 
 parts=()

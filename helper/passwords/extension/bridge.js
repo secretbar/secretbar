@@ -76,23 +76,34 @@ let session = null;
 
 function connect() {
   if (port) return;
-  port = chrome.runtime.connectNative("com.apple.passwordmanager");
-  port.onMessage.addListener((m) => {
+  const mine = chrome.runtime.connectNative("com.apple.passwordmanager");
+  port = mine;
+  mine.onMessage.addListener((m) => {
+    if (port !== mine) return;
     if (typeof m.payload === "string") { try { m.payload = JSON.parse(m.payload); } catch (e) { /* keep the text */ } }
     if (waiter && waiter.match(m)) { const w = waiter; waiter = null; clearTimeout(w.timer); w.ok(m); }
   });
-  port.onDisconnect.addListener(() => {
+  mine.onDisconnect.addListener(() => {
+    if (port !== mine) return;
     const why = (chrome.runtime.lastError && chrome.runtime.lastError.message) || "the native host closed";
     port = null;
     session = null;
     if (waiter) { const w = waiter; waiter = null; clearTimeout(w.timer); w.fail(new Error(why)); }
   });
 }
+// The answers have no id, so a late one would look like the answer for the next item. After a
+// timeout the session ends, and the other items fail with "not paired" (055).
+function drop() {
+  const p = port;
+  port = null;
+  session = null;
+  if (p) p.disconnect();
+}
 function request(msg, match, ms) {
   connect();
   if (waiter) return Promise.reject(new Error("busy"));
   return new Promise((ok, fail) => {
-    waiter = { match, ok, fail, timer: setTimeout(() => { waiter = null; fail(new Error("no answer from the Passwords helper")); }, ms) };
+    waiter = { match, ok, fail, timer: setTimeout(() => { waiter = null; drop(); fail(new Error("no answer from the Passwords helper")); }, ms) };
     port.postMessage(msg);
   });
 }
