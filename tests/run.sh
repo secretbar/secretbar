@@ -31,6 +31,8 @@ if [ $have_xcode -eq 1 ] && { [ ! -x "$ROOT/build/SecretBar.app/Contents/MacOS/S
 fi
 for f in "$OUT"/broken-*; do [ ! -e "$f" ] || broken=$((broken + 1)); done
 
+echo "builds done after $SECONDS s"
+
 parts=()
 if [ $# -gt 0 ]; then
   for p in "$@"; do
@@ -40,7 +42,33 @@ if [ $# -gt 0 ]; then
 else
   for f in "$ROOT"/tests/parts/*.sh; do p="${f##*/}"; parts+=("${p%.sh}"); done
 fi
-for p in "${parts[@]}"; do bash "$ROOT/tests/parts/$p.sh" > "$OUT/$p.log" 2>&1 & done
+# All processes below PID, the lowest first.
+below() { local c; for c in $(pgrep -P "$1"); do below "$c"; echo "$c"; done; }
+# A file that hangs shows its processes and ends. Else CI stops the job after 30 minutes with an
+# empty log (055). The values in the tests are fictional, so the arguments can be shown.
+limit="${TEST_LIMIT:-600}"
+run_part() {
+  local pid t=0 all
+  bash "$ROOT/tests/parts/$1.sh" > "$OUT/$1.log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$t" -ge "$limit" ]; then
+      all="$(below "$pid") $pid"
+      { echo "FAIL  $1.sh: no end after $limit s. Its processes:"
+        # shellcheck disable=SC2086
+        ps -o pid,ppid,etime,stat,wchan,command -p "$(echo $all | tr ' ' ',')" | cut -c1-240
+        for c in $all; do lsof -a -p "$c" -d 0-9 2>/dev/null | cut -c1-160; done
+      } > "$OUT/$1.hang"
+      # shellcheck disable=SC2086
+      kill -9 $all 2>/dev/null
+      break
+    fi
+    sleep 1; t=$((t + 1))
+  done
+  wait "$pid" 2>/dev/null
+  [ ! -e "$OUT/$1.hang" ] || cat "$OUT/$1.hang" >> "$OUT/$1.log"
+}
+for p in "${parts[@]}"; do run_part "$p" & done
 wait
 
 pass=0; fail=0

@@ -25,6 +25,9 @@
 - **FR-006**: The daemon has a time limit for a whole request and a thread for each client. A failed
   import does not end it. `start` and `stop` check that the process is the daemon.
 
+- **FR-007**: `tests/run.sh` ends a test file that hangs, and shows its processes and last checks. One CI
+  job hung on macOS 26 with an empty log. The cause is not known.
+
 ## Out of scope
 
 The hook also stops some harmless commands, for example `grep` for the name of the store helper. A
