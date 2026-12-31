@@ -1020,9 +1020,9 @@ else
   check "052: yolo: the agent of this helper gets a new value" test "$(h5 get H_ONE)|$(vcalls)" = "fict-h-four|$n"
   h5 yolo off >/dev/null 2>&1
 
-  # repair with a public key that is not the one of the private key
+  # repair with a public key that is not the one of the private key; "\/" of the JSON stays whole
   cp "$H5S" "$TMP/h5.copy"
-  perl -0777 -i -pe 's{("pub":")([^"]{8})}{$1 . join("", map { $_ eq "A" ? "B" : "A" } split //, $2)}e' "$H5S"
+  perl -0777 -i -pe 's{("pub":")([^"]{8})}{$1 . join("", map { /[A-Za-z0-9+]/ ? $_ eq "A" ? "B" : "A" : $_ } split //, $2)}e' "$H5S"
   out="$(h5 touchid repair 2>&1)"; rc=$?
   check "052: repair refuses a foreign public key" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"public key is not the one"* ]]' _ "$rc" "$out"
   cp "$TMP/h5.copy" "$H5S"
