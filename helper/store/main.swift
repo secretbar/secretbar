@@ -27,15 +27,24 @@ let vaultPath = NSHomeDirectory() + "/.local/share/secret/vault"
 #endif
 let noDialog = !(ProcessInfo.processInfo.environment["SECRET_NO_DIALOG"] ?? "").isEmpty
 
+let maxLogSize = 1_000_000
+
+// A failed write must not stop the agent: FileHandle.write raises an exception that Swift cannot
+// catch, so on a full disk every lease would be gone (052).
 func eventLog(_ message: String) {
     let path = stateDir + "/agent.log"
+    if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size > maxLogSize {
+        rename(path, path + ".1")
+    }
     let stamp = ISO8601DateFormatter().string(from: Date())
     let line = Data("\(stamp) pid=\(getpid()) \(message)\n".utf8)
     if !FileManager.default.fileExists(atPath: path) {
         FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
     }
     guard let h = FileHandle(forWritingAtPath: path) else { return }
-    h.seekToEndOfFile(); h.write(line); h.closeFile()
+    _ = try? h.seekToEnd()
+    try? h.write(contentsOf: line)
+    try? h.close()
 }
 
 func valueTouch(_ what: String) {
@@ -46,8 +55,10 @@ func valueTouch(_ what: String) {
     #endif
 }
 
+func warn(_ line: String) { fputs(line + "\n", stderr) }
+
 func fail(_ message: String, _ code: Int32 = 1) -> Never {
-    FileHandle.standardError.write(Data(("secret-vault: " + message + "\n").utf8))
+    warn("secret-vault: " + message)
     exit(code)
 }
 
@@ -66,17 +77,24 @@ func usage() -> Never {
 func hex(_ data: Data) -> String { data.isEmpty ? "-" : data.map { String(format: "%02x", $0) }.joined() }
 func hex(_ text: String) -> String { hex(Data(text.utf8)) }
 
+// Digits only: UInt8("+f", radix: 16) is 15, so the text goes byte by byte.
 func unhex(_ text: Substring) -> Data? {
     if text == "-" { return Data() }
-    guard text.count % 2 == 0 else { return nil }
+    func digit(_ c: UInt8) -> UInt8? {
+        switch c {
+        case 0x30...0x39: return c - 0x30
+        case 0x61...0x66: return c - 0x61 + 10
+        case 0x41...0x46: return c - 0x41 + 10
+        default: return nil
+        }
+    }
+    let t = Array(text.utf8)
+    guard t.count % 2 == 0 else { return nil }
     var bytes = [UInt8]()
-    bytes.reserveCapacity(text.count / 2)
-    var i = text.startIndex
-    while i < text.endIndex {
-        let j = text.index(i, offsetBy: 2)
-        guard let b = UInt8(text[i..<j], radix: 16) else { return nil }
-        bytes.append(b)
-        i = j
+    bytes.reserveCapacity(t.count / 2)
+    for i in stride(from: 0, to: t.count, by: 2) {
+        guard let a = digit(t[i]), let b = digit(t[i + 1]) else { return nil }
+        bytes.append(a << 4 | b)
     }
     return Data(bytes)
 }
@@ -127,24 +145,68 @@ func writeLine(_ fd: Int32, _ line: String) -> Bool {
     var sent = 0
     while sent < data.count {
         let n = data[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        if n < 0 && errno == EINTR { continue }
         if n <= 0 { return false }
         sent += n
     }
     return true
 }
 
-func readLine(_ fd: Int32) -> String? {
+let maxLine = 64 << 20
+
+// One line: each side of the socket sends one line and then waits. With SECONDS, a peer that does
+// not finish its line in this time gets nil.
+func readLine(_ fd: Int32, seconds: TimeInterval? = nil) -> String? {
+    let end = seconds.map { monotonic() + $0 }
     var data = [UInt8]()
-    var byte: UInt8 = 0
-    while read(fd, &byte, 1) == 1 {
-        if byte == 0x0a { return String(decoding: data, as: UTF8.self) }
-        data.append(byte)
+    var chunk = [UInt8](repeating: 0, count: 65536)
+    while data.count <= maxLine {
+        if let end = end {
+            let left = end - monotonic()
+            guard left > 0 else { return nil }
+            var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let r = poll(&p, 1, Int32(left * 1000) + 1)
+            if r < 0 && errno == EINTR { continue }
+            guard r > 0 else { return nil }
+        }
+        let n = read(fd, &chunk, chunk.count)
+        if n < 0 && errno == EINTR { continue }
+        guard n > 0 else { return nil }
+        if let k = chunk[0..<n].firstIndex(of: 0x0a) {
+            data.append(contentsOf: chunk[0..<k])
+            return String(decoding: data, as: UTF8.self)
+        }
+        data.append(contentsOf: chunk[0..<n])
     }
     return nil
 }
 
+// The process behind the socket is this helper, by its signature. Any program of the user can bind
+// the socket path, so a value goes only to an agent that passes this check (052).
+func agentIsOurs(_ fd: Int32) -> Bool {
+    var token = audit_token_t()
+    var size = socklen_t(MemoryLayout<audit_token_t>.size)
+    guard getsockopt(fd, 0 /* SOL_LOCAL */, 6 /* LOCAL_PEERTOKEN */, &token, &size) == 0 else { return false }
+    let attrs = [kSecGuestAttributeAudit: withUnsafeBytes(of: &token) { Data($0) }] as CFDictionary
+    var me: SecCode?, meStatic: SecStaticCode?, requirement: SecRequirement?, peer: SecCode?
+    guard SecCodeCopySelf([], &me) == errSecSuccess, let me = me,
+          SecCodeCopyStaticCode(me, [], &meStatic) == errSecSuccess, let meStatic = meStatic,
+          SecCodeCopyDesignatedRequirement(meStatic, [], &requirement) == errSecSuccess, let requirement = requirement,
+          SecCodeCopyGuestWithAttributes(nil, attrs, [], &peer) == errSecSuccess, let peer = peer else { return false }
+    return SecCodeCheckValidity(peer, [], requirement) == errSecSuccess
+}
+
 func ensureStateDir() {
     try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+}
+
+func agentEnvironment() -> [String] {
+    ProcessInfo.processInfo.environment.filter { (name, _) in
+        #if SECRET_TEST
+        if name.hasPrefix("SECRET_TEST_") || name == "LLVM_PROFILE_FILE" { return true }
+        #endif
+        return ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "__CF_USER_TEXT_ENCODING"].contains(name)
+    }.map { "\($0.key)=\($0.value)" }
 }
 
 // The agent runs in its own session: a shell that ends the command group does not stop it.
@@ -152,16 +214,21 @@ func spawnAgent() {
     guard let path = Bundle.main.executablePath else { fail("cannot find the helper path") }
     var attr: posix_spawnattr_t?
     posix_spawnattr_init(&attr)
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+    // the agent lives for hours: it gets no open files and no variables of the command that
+    // started it, which can be a program with secrets in its environment (052)
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     for fd: Int32 in 0...2 {
         posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0)
     }
+    posix_spawn_file_actions_addchdir_np(&actions, "/")
     var pid: pid_t = 0
     let argv: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("agent"), nil]
-    let r = posix_spawn(&pid, path, &actions, &attr, argv, environ)
+    let envp: [UnsafeMutablePointer<CChar>?] = agentEnvironment().map { strdup($0) } + [nil]
+    let r = posix_spawn(&pid, path, &actions, &attr, argv, envp)
     argv.forEach { free($0) }
+    envp.forEach { free($0) }
     posix_spawn_file_actions_destroy(&actions)
     posix_spawnattr_destroy(&attr)
     guard r == 0 else { fail("cannot start the agent: \(r)") }
@@ -256,6 +323,7 @@ final class Agent {
     var lastMono = monotonic()
     var lastUptime = uptime()
     var listenFD: Int32 = -1
+    var ownSocket: UInt64?
     var source: DispatchSourceRead?
     var timer: DispatchSourceTimer?
 
@@ -340,6 +408,7 @@ final class Agent {
         case "status":
             let now = monotonic()
             expireLeases()
+            do { try verifyLeases(); try verifyYolo() } catch { return ("err\t1\t\(vaultMessage(error))", false) }
             let leaseEnd: Int = leases.isEmpty ? 0 : epoch(leases.values.map { $0.end }.min() ?? now)
             let l = (leases.isEmpty ? "" : "\tlease=\(leases.count):\(leaseEnd)") + (yolo ? "\tyolo=\(yoloValues.count)" : "")
             guard context != nil, now < deadline else { return ("ok\toff" + l, false) }
@@ -541,6 +610,8 @@ final class Agent {
         lastMono = mono
         lastUptime = up
         expireLeases()
+        // no command reaches an agent without its socket, so `lock` could not end it
+        if socketFile() != ownSocket { eventLog("the socket is gone: the agent ends"); stop() }
         // nothing to end without a grace context: the agent then ends after idleSeconds (or lives on for a lease)
         if (slept || screenLocked()) && context != nil { endGrace() }
         if context != nil {
@@ -556,12 +627,18 @@ final class Agent {
         defer { close(client) }
         var uid: uid_t = 0, gid: gid_t = 0
         guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else { return }
+        guard let line = readLine(client, seconds: 2) else { return }
         check()  // a request right after a wake or a lock gets no old grace
-        guard let line = readLine(client) else { return }
         let (answer, exitNow) = handle(line)
         _ = writeLine(client, answer)
         if exitNow { close(client); stop() }
         if context == nil { startedAt = monotonic() }
+    }
+
+    // The inode of the socket path, nil when there is no file.
+    func socketFile() -> UInt64? {
+        var st = stat()
+        return lstat(socketPath, &st) == 0 ? UInt64(st.st_ino) : nil
     }
 
     func run() -> Never {
@@ -577,6 +654,7 @@ final class Agent {
         }
         umask(old)
         guard listenFD >= 0, b == 0, listen(listenFD, 16) == 0 else { exit(1) }
+        ownSocket = socketFile()
         let src = DispatchSource.makeReadSource(fileDescriptor: listenFD, queue: .main)
         src.setEventHandler { [unowned self] in self.serve() }
         src.resume()
@@ -593,7 +671,7 @@ final class Agent {
     }
 
     func stop() -> Never {
-        unlink(socketPath)  // first: new clients start a new agent
+        if socketFile() == ownSocket { unlink(socketPath) }  // first: new clients start a new agent
         cache.removeAll()
         leases.removeAll()
         yoloValues.removeAll()
@@ -605,12 +683,30 @@ final class Agent {
 
 struct AgentError: Error { let code: Int32; let message: String }
 
-func stopAgent() {
-    guard let fd = connectAgent() else { return }
-    _ = writeLine(fd, "lock")
-    _ = readLine(fd)
-    close(fd)
+// An agent holds this lock for its whole life.
+func agentRuns() -> Bool {
+    let fd = open(lockPath, O_RDWR)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    return flock(fd, LOCK_EX | LOCK_NB) != 0
 }
+
+// lock, revoke, yolo-off: the values must be out of memory when the command ends. Without a socket
+// the agent ends by itself in about a second; an agent that stays is an error, not a success (052).
+func endInAgent(_ line: String) {
+    for _ in 0..<60 {
+        if let fd = connectAgent() {
+            defer { close(fd) }
+            // no answer: the agent ended, or it waits for Touch ID and takes the line after it
+            if writeLine(fd, line), let a = readLine(fd), a.hasPrefix("ok") { return }
+        }
+        if !agentRuns() { return }
+        usleep(50_000)
+    }
+    fail("the agent runs, but it does not answer: \(line) is not done")
+}
+
+func stopAgent() { endInAgent("lock") }
 
 // MARK: vault (017)
 
@@ -658,11 +754,12 @@ struct VaultKeys: Codable {
     var fileKey: SymmetricKey { SymmetricKey(data: m) }
 }
 
-enum VaultError: Error { case damaged(String), missingKey, keyChanged, keychain(OSStatus), noPresence, noPQ }
+enum VaultError: Error { case damaged(String), unreadable(Int32), missingKey, keyChanged, keychain(OSStatus), noPresence, noPQ }
 
 func vaultMessage(_ e: Error) -> String {
     switch e {
     case VaultError.damaged(let s): return "the store file is damaged or not ours: \(s)"
+    case VaultError.unreadable(let e): return "cannot read the store file: \(String(cString: strerror(e)))"
     case VaultError.missingKey: return "the key item of the store is missing: secret touchid repair rebuilds it (Touch ID)"
     case VaultError.keyChanged: return "another program changed the key item of the store, or the helper lost its signature: secret touchid repair rebuilds it (Touch ID)"
     case VaultError.keychain(let r): return "cannot use the key item of the store: \(r)"
@@ -687,6 +784,19 @@ func saveKeys(_ d: Data, new: Bool) throws {
 func newPrivateKey() throws -> (pub: Data, se: Data) {
     let k = P256.KeyAgreement.PrivateKey()
     return (k.publicKey.x963Representation, k.rawRepresentation)
+}
+
+func publicKey(_ se: Data) throws -> Data {
+    try P256.KeyAgreement.PrivateKey(rawRepresentation: se).publicKey.x963Representation
+}
+
+func kemPublicKey(_ kse: Data) throws -> Data {
+    #if compiler(>=6.2)
+    if #available(macOS 26, *) {
+        return try MLKEM768.PrivateKey(seedRepresentation: kse, publicKey: nil).publicKey.rawRepresentation
+    }
+    #endif
+    throw VaultError.noPQ
 }
 
 func sharedSecret(_ se: Data, _ eph: P256.KeyAgreement.PublicKey, _ ctx: LAContext?) throws -> SharedSecret {
@@ -764,6 +874,20 @@ func newPrivateKey() throws -> (pub: Data, se: Data) {
     }
     let k = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: ac)
     return (k.publicKey.x963Representation, k.dataRepresentation)
+}
+
+// The public half needs no Touch ID.
+func publicKey(_ se: Data) throws -> Data {
+    try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: se).publicKey.x963Representation
+}
+
+func kemPublicKey(_ kse: Data) throws -> Data {
+    #if compiler(>=6.2)
+    if #available(macOS 26, *) {
+        return try SecureEnclave.MLKEM768.PrivateKey(dataRepresentation: kse).publicKey.rawRepresentation
+    }
+    #endif
+    throw VaultError.noPQ
 }
 
 func sharedSecret(_ se: Data, _ eph: P256.KeyAgreement.PublicKey, _ ctx: LAContext?) throws -> SharedSecret {
@@ -895,6 +1019,14 @@ func requirePresence(_ sealed: Data, _ name: String, _ se: Data, _ kse: Data?) t
     #endif
 }
 
+// The public keys that seal new values belong to the private keys of the store. Else values could
+// go to the key of another program, although the Secure Enclave key itself is right (052).
+func requireOwnPublicKeys(_ pub: Data, _ se: Data, _ kpub: Data?, _ kse: Data?) throws {
+    guard try publicKey(se) == pub, try kse.map(kemPublicKey) == kpub else {
+        throw VaultError.damaged("the public key is not the one of the Secure Enclave key")
+    }
+}
+
 func presenceNeeded(_ op: () throws -> Void) throws {
     do {
         try op()
@@ -955,16 +1087,36 @@ func openPayload(_ sealed: Data, _ aad: Data, _ fileKey: SymmetricKey) throws ->
     do { return try JSONDecoder().decode(VaultDoc.self, from: json) } catch { throw VaultError.damaged("bad content") }
 }
 
+// The bytes of the store file, nil only when there is no file. A file that cannot be read is an
+// error: a write would replace it with a new store (052).
+func readVaultFile() throws -> Data? {
+    let fd = open(vaultPath, O_RDONLY | O_CLOEXEC)
+    guard fd >= 0 else {
+        if errno == ENOENT { return nil }
+        throw VaultError.unreadable(errno)
+    }
+    defer { close(fd) }
+    var data = Data()
+    var chunk = [UInt8](repeating: 0, count: 1 << 16)
+    while true {
+        let n = read(fd, &chunk, chunk.count)
+        if n < 0 && errno == EINTR { continue }
+        guard n >= 0 else { throw VaultError.unreadable(errno) }
+        if n == 0 { return data }
+        data.append(contentsOf: chunk[0..<n])
+    }
+}
+
 // The store, or nil when there is no file yet.
 func readDoc() throws -> (VaultDoc, VaultKeys, VaultHeader)? {
-    guard let blob = FileManager.default.contents(atPath: vaultPath) else { return nil }
+    guard let blob = try readVaultFile() else { return nil }
     guard var k = try keys() else { throw VaultError.missingKey }
     let (h, aad, sealed) = try splitFile(blob)
     guard h.pub == k.pub, h.se == k.se else { throw VaultError.damaged("another key") }
     if h.kpub != k.kpub || h.kse != k.kse {
         // touchid pq writes the file first, then the key item; an agent keeps an old copy of the
         // item. The file key authenticates the header, so its ML-KEM key is ours.
-        guard k.kpub == nil, k.kse == nil, h.kpub != nil, h.kse != nil else { throw VaultError.damaged("another ML-KEM key") }
+        guard k.kpub == nil, k.kse == nil, h.kpub != nil, h.kse != nil else { throw VaultError.damaged("another ML-KEM key (an older copy of the file? secret touchid repair opens it)") }
         k.kpub = h.kpub
         k.kse = h.kse
     }
@@ -998,9 +1150,20 @@ func withStoreLock(_ body: () -> Void) {
 func writeFile(_ data: Data) {
     let tmp = vaultPath + ".new"
     unlink(tmp)
-    guard FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) else {
-        fail("cannot write \(tmp)")
+    let fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { fail("cannot write \(tmp): \(String(cString: strerror(errno)))") }
+    let bytes = [UInt8](data)
+    var sent = 0
+    while sent < bytes.count {
+        let n = bytes[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        if n < 0 && errno == EINTR { continue }
+        guard n > 0 else { let e = errno; unlink(tmp); fail("cannot write \(tmp): \(String(cString: strerror(e)))") }
+        sent += n
     }
+    // on the disk before the rename: a power loss must not leave a short store. Some file systems
+    // have no F_FULLFSYNC, there fsync is the best there is.
+    guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { unlink(tmp); fail("cannot sync \(tmp)") }
+    close(fd)
     if FileManager.default.fileExists(atPath: vaultPath) {
         unlink(vaultPath + ".prev")
         guard link(vaultPath, vaultPath + ".prev") == 0 else { fail("cannot keep the old store file") }
@@ -1064,7 +1227,10 @@ func confirmedContext(_ reason: String) -> Result<LAContext, AgentError> {
     let found: (VaultDoc, VaultKeys, VaultHeader)?
     do { found = try readDoc() } catch { return .failure(AgentError(code: 1, message: vaultMessage(error))) }
     guard let (d, k, _) = found else { return .failure(AgentError(code: 3, message: "the store is empty")) }
-    do { try requirePresence(d.check, checkName, k.se, k.kse) } catch { return .failure(AgentError(code: 1, message: vaultMessage(error))) }
+    do {
+        try requirePresence(d.check, checkName, k.se, k.kse)
+        try requireOwnPublicKeys(k.pub, k.se, k.kpub, k.kse)
+    } catch { return .failure(AgentError(code: 1, message: vaultMessage(error))) }
     let t0 = Date()
     eventLog("touch id asked: \(reason)")
     do {
@@ -1083,11 +1249,14 @@ func confirmedContext(_ reason: String) -> Result<LAContext, AgentError> {
 // A new key item from the file header after Touch ID. The payload must open with the file key
 // from the header, so the header and the payload are one file.
 func repair() {
-    guard let blob = FileManager.default.contents(atPath: vaultPath) else { fail("no store file: nothing to repair", 3) }
     withStoreLock {
         do {
+            guard let blob = try readVaultFile() else { fail("no store file: nothing to repair", 3) }
+            // a key item that still opens keeps the grace that the owner chose
+            let grace = ((try? keys())?.grace).flatMap { (0...maxGrace).contains($0) ? $0 : nil } ?? defaultGrace
             let (h, aad, sealed) = try splitFile(blob)
             try requirePresence(h.wm, fileKeyName, h.se, h.kse)
+            try requireOwnPublicKeys(h.pub, h.se, h.kpub, h.kse)
             let c = LAContext()
             c.localizedReason = "repair the secret store"
             #if SECRET_TEST
@@ -1095,8 +1264,8 @@ func repair() {
             #endif
             guard let m = try? unseal(h.wm, fileKeyName, h.se, h.kse, c) else { fail("not confirmed", 5) }
             let d = try openPayload(sealed, aad, SymmetricKey(data: m))
-            try storeKeys(VaultKeys(m: m, pub: h.pub, se: h.se, grace: defaultGrace, kpub: h.kpub, kse: h.kse), new: true)
-            print("repair: a new key item, \(d.items.count) secrets, grace \(defaultGrace)s")
+            try storeKeys(VaultKeys(m: m, pub: h.pub, se: h.se, grace: grace, kpub: h.kpub, kse: h.kse), new: true)
+            print("repair: a new key item, \(d.items.count) secrets, grace \(grace)s")
         } catch { fail(vaultMessage(error)) }
     }
 }
@@ -1146,6 +1315,7 @@ func upgradePQ() {
             }
             writeFile(try joinFile(h, d, k.fileKey))
             try storeKeys(k, new: false)
+            unlink(vaultPath + ".prev")  // it has every value under the old key only
             eventLog("touchid pq: \(plain.count) values sealed again")
             print("touchid pq: \(plain.count) values sealed again, all \(d.items.count) values are post-quantum")
         } catch let e as AgentError {
@@ -1166,6 +1336,9 @@ func pqStatus() -> String {
 }
 
 // MARK: main
+
+// A client that goes away must not end the agent and its leases with SIGPIPE.
+signal(SIGPIPE, SIG_IGN)
 
 let args = CommandLine.arguments
 guard args.count >= 2 else { usage() }
@@ -1208,7 +1381,7 @@ case "read":
     names.forEach(checkUserName)
     let values = request(["read", noDialog ? "1" : "0", hex(args[2]), names.map { hex($0) }.joined(separator: ",")].joined(separator: "\t"))
     // the source of each value, l (lease) or g (grace, Touch ID): bin/secret takes it for the log
-    if values.count > 1 { FileHandle.standardError.write(Data("source: \(values[1])\n".utf8)) }
+    if values.count > 1 { warn("source: \(values[1])") }
     for v in (values.first ?? "").split(separator: ",", omittingEmptySubsequences: false) {
         // a value is one line: print it as hex, bash decodes it
         print(v == "-" ? "" : v)
@@ -1241,10 +1414,7 @@ case "yolo":
     print(a.isEmpty ? "0" : String(a[0]))
 
 case "yolo-off":
-    guard let fd = connectAgent() else { exit(0) }
-    _ = writeLine(fd, "yolo-off")
-    _ = readLine(fd)
-    close(fd)
+    endInAgent("yolo-off")
 
 case "yolo-status":
     // "on N" or "off"; it does not start the agent and needs no Touch ID
@@ -1256,10 +1426,7 @@ case "yolo-status":
     print(f.dropFirst().joined(separator: " "))
 
 case "lease-revoke":
-    guard let fd = connectAgent() else { exit(0) }
-    _ = writeLine(fd, "revoke")
-    _ = readLine(fd)
-    close(fd)
+    endInAgent("revoke")
 
 case "write":
     // stdin: hex(name) hex(value) hex(comment) hex(expiry) per line
@@ -1285,6 +1452,7 @@ case "write":
     // YOLO (041): a running agent gets the new values; without YOLO it ignores them
     for (n, r, v) in written {
         guard let fd = connectAgent() else { break }
+        guard agentIsOurs(fd) else { close(fd); break }
         _ = writeLine(fd, ["yolo-put", hex(n), hex(r), hex(v)].joined(separator: "\t"))
         _ = readLine(fd)
         close(fd)

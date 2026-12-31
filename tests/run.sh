@@ -486,6 +486,9 @@ if swiftc -swift-version 5 -O -D SECRET_TEST "$ROOT/helper/secret-auth.swift" -o
   echo allow > "$SECRET_TEST_AUTH"
   s3 touchid grace 300 2>/dev/null
 
+  check "052: the helper refuses its policy item in write, attrs and delete" bash -c "! printf 'v1 grace=60 key=%064d' 1 | '$TH' write '$KC3' __secret-cli.policy 2>/dev/null && ! '$TH' attrs '$KC3' __secret-cli.policy 2>/dev/null && ! '$TH' delete '$KC3' __secret-cli.policy 2>/dev/null && [ \"\$('$TH' policy show '$KC3')\" = grace=300 ]"
+  check "052: grace of the file keychain is 3600 at most" bash -c "! '$TH' policy grace '$KC3' 3601 2>/dev/null && [ \"\$('$TH' policy show '$KC3')\" = grace=300 ]"
+
   echo third-value | s3 set P_B 2>/dev/null
   check "on: set updates a helper item" bash -c "[ \"\$('$TH' owner '$KC3' P_B)\" = mine ] && [ \"\$(SECRET_KEYCHAIN='$KC3' SECRET_AUTH_HELPER='$TH' SECRET_NO_DIALOG= '$SECRET' get P_B)\" = third-value ]"
   s3 gen -c generated P_G 2>/dev/null
@@ -960,6 +963,90 @@ else
   check "017: the error of the helper is shown" bash -c "out=\$(SECRET_KEYCHAIN='$KC5' SECRET_VAULT_HELPER='$TMP/bad-store' SECRET_STORE_MODE='$TMP/v-mode' '$SECRET' ls 2>&1); [ \$? -ne 0 ] && [[ \$out == *'helper failed: secret-vault: the store file is damaged'* ]]"
   check "017: a helper that does not start is an error, not the file keychain" bash -c "out=\$(SECRET_KEYCHAIN='$KC5' SECRET_VAULT_HELPER='$TMP/dead-store' SECRET_STORE_MODE='$TMP/v-mode' '$SECRET' ls 2>&1); [ \$? -ne 0 ] && [[ \$out == *'it did not start'* ]]"
   "$TV" wipe 2>/dev/null
+  # --- 052: the store and its agent in bad conditions (own state directory)
+  H5="$TMP/h5"; H5S="$H5/vault-h052"; H5SOCK="$H5/vault-agent.sock"
+  h5() { SECRET_TEST_STATE="$H5" SECRET_TEST_STORE=h052 SECRET_KEYCHAIN="$KC5" SECRET_VAULT_HELPER="$TV" SECRET_STORE_MODE="$TMP/v-mode" SECRET_NO_DIALOG= "$SECRET" "$@"; }
+  h5pid() { tail -1 "$H5/agent.log" | sed -n 's/.*pid=\([0-9]*\).*/\1/p'; }
+  # one line to the agent socket; "leave" closes without the answer, "hold" stays silent
+  sock() { perl -MIO::Socket::UNIX -e '
+    my ($path, $mode, $line) = @ARGV;
+    my $s = IO::Socket::UNIX->new(Peer => $path) or exit 1;
+    if ($mode eq "hold") { sleep 8; exit 0 }
+    syswrite $s, "$line\n"; close $s if $mode eq "leave"; exit 0 if $mode eq "leave"; print scalar <$s>;' "$H5SOCK" "$@"; }
+  echo allow > "$SECRET_TEST_AUTH"
+  echo fict-h-one | h5 set H_ONE 2>/dev/null
+  echo fict-h-two | h5 set H_TWO 2>/dev/null
+
+  chmod 000 "$H5S"
+  out="$(echo new | h5 set H_NEW 2>&1)"; rc=$?
+  chmod 600 "$H5S"
+  check "052: a store file that cannot be read is an error" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"cannot read the store file"* ]]' _ "$rc" "$out"
+  check "052: ... and the store stays" test "$(h5 get H_ONE)|$(h5 get H_TWO)" = 'fict-h-one|fict-h-two'
+
+  check "052: the agent has no variables of the command that started it" bash -c '
+    env="$(ps -E -ww -o command= -p "$1")"; [[ $env == *SECRET_TEST_STATE=* && $env != *FICT_LEAK* ]]' _ \
+    "$(h5 lock 2>/dev/null; FICT_LEAK=fict-leak h5 get H_ONE >/dev/null; h5pid)"
+
+  h5 lease --for 1h H_ONE >/dev/null 2>&1
+  p5="$(h5pid)"
+  for i in 1 2 3 4 5 6 7 8 9 10; do sock leave status; done
+  check "052: clients that go away do not end the agent" bash -c 'kill -0 "$1" && [[ $2 == H_ONE* ]]' _ "$p5" "$(h5 lease status 2>/dev/null)"
+  sock hold & hold=$!
+  sleep 0.3; t5=$SECONDS
+  out="$(h5 get H_ONE)"; t5=$((SECONDS - t5))
+  kill "$hold" 2>/dev/null; wait "$hold" 2>/dev/null
+  check "052: a silent client does not block the agent" bash -c '[ "$1" = fict-h-one ] && [ "$2" -le 5 ]' _ "$out" "$t5"
+
+  rm -f "$H5SOCK"
+  h5 lease --revoke 2>/dev/null; rc=$?
+  check "052: revoke without the socket ends the agent" bash -c '[ "$1" -eq 0 ] && ! kill -0 "$2" 2>/dev/null' _ "$rc" "$p5"
+  check "052: a new agent works after it" test "$(h5 get H_TWO)" = fict-h-two
+
+  # a program of the same user in place of the agent: it gets no value of a write
+  h5 lock 2>/dev/null; sleep 0.3
+  perl -MIO::Socket::UNIX -e '
+    my ($path, $out) = @ARGV; unlink $path; my $l = IO::Socket::UNIX->new(Local => $path, Listen => 5) or exit 1;
+    open my $f, ">", $out; $f->autoflush; print $f "ready\n"; $SIG{ALRM} = sub { exit }; alarm 20;
+    while (my $c = $l->accept) { print $f "client\n"; my $x = <$c>; print $f $x if defined $x; print $c "ok\n"; close $c }' "$H5SOCK" "$TMP/fake5" & fake=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready "$TMP/fake5" 2>/dev/null && break; sleep 0.1; done
+  echo fict-h-three | h5 set H_ONE 2>/dev/null
+  kill "$fake" 2>/dev/null; wait "$fake" 2>/dev/null; rm -f "$H5SOCK"
+  check "052: a false agent gets no new value" bash -c 'grep -q client "$1" && ! grep -q yolo-put "$1"' _ "$TMP/fake5"
+  check "052: the write is in the store" test "$(h5 get H_ONE)" = fict-h-three
+
+  # yolo: the real agent still gets the new value
+  h5 yolo on >/dev/null 2>&1
+  n="$(vcalls)"; echo fict-h-four | h5 set H_ONE 2>/dev/null
+  check "052: yolo: the agent of this helper gets a new value" test "$(h5 get H_ONE)|$(vcalls)" = "fict-h-four|$n"
+  h5 yolo off >/dev/null 2>&1
+
+  # repair with a public key that is not the one of the private key
+  cp "$H5S" "$TMP/h5.copy"
+  perl -0777 -i -pe 's{("pub":")([^"]{8})}{$1 . join("", map { $_ eq "A" ? "B" : "A" } split //, $2)}e' "$H5S"
+  out="$(h5 touchid repair 2>&1)"; rc=$?
+  check "052: repair refuses a foreign public key" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"public key is not the one"* ]]' _ "$rc" "$out"
+  cp "$TMP/h5.copy" "$H5S"
+  h5 touchid grace 60 2>/dev/null
+  check "052: repair keeps the grace of the owner" bash -c '[[ $1 == *"grace 60s"* ]]' _ "$(h5 touchid repair 2>&1)"
+
+  check "052: write refuses bad hex" bash -c '! printf "%s\n" "41 +f - -" | SECRET_TEST_STATE="$1" SECRET_TEST_STORE=h052 "$2" write 2>/dev/null' _ "$H5" "$TV"
+  perl -e 'print "x" x 1000001' >> "$H5/agent.log"
+  h5 lock 2>/dev/null; h5 get H_TWO >/dev/null
+  check "052: the agent log has a limit" test "$(stat -f %z "$H5/agent.log")" -lt 10000
+  if [ "$(h5 touchid status 2>/dev/null | grep -c 'post-quantum')" -gt 0 ]; then
+    SECRET_TEST_STATE="$H5" SECRET_TEST_STORE=p052 SECRET_TEST_NO_PQ=1 "$TV" write <<< "$(printf '505f41 7631 - -')"
+    SECRET_TEST_STATE="$H5" SECRET_TEST_STORE=p052 SECRET_TEST_NO_PQ=1 "$TV" write <<< "$(printf '505f42 7632 - -')"
+    check "052: pq leaves no copy with the old keys" bash -c '[ -e "$1.prev" ] && SECRET_TEST_STATE="${1%/*}" SECRET_TEST_STORE=p052 SECRET_NO_DIALOG= "$2" pq >/dev/null && [ ! -e "$1.prev" ]' _ "$H5/vault-p052" "$TV"
+  fi
+  h5 lock 2>/dev/null
+
+  # the release build has no test code
+  if swiftc -swift-version 5 "$ROOT/helper/store/main.swift" -o "$TMP/v-release" 2>/dev/null; then
+    check "052: no test variables in a release build" bash -c 'strings - "$2" | grep -q SECRET_TEST_AUTH && ! strings - "$1" | grep -q SECRET_TEST' _ "$TMP/v-release" "$TV"
+  else
+    bad "052: the release build of the store helper compiles"
+  fi
+
   unset SECRET_TEST_STORE SECRET_TEST_STATE SECRET_TEST_AUTH SECRET_TEST_AUTH_LOG SECRET_TEST_VALUE_LOG
 fi
 

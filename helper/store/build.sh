@@ -26,8 +26,10 @@ if [ "$config" = Release ]; then
   id="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development/ && !/CSSMERR/ { print $2; exit }')"
   id="${id:--}"
 fi
-codesign -f -s "$id" -o runtime --timestamp=none -i "local.secretcli.vault" "$tmp/$name" 2>/dev/null \
-  || codesign -f -s - -o runtime -i "local.secretcli.vault" "$tmp/$name"
+if ! codesign -f -s "$id" -o runtime --timestamp=none -i "local.secretcli.vault" "$tmp/$name" 2>/dev/null; then
+  [ "$id" = - ] || echo "build: the certificate did not sign $name, ad-hoc in its place: secret touchid repair may be necessary" >&2
+  codesign -f -s - -o runtime -i "local.secretcli.vault" "$tmp/$name"
+fi
 mkdir -p "$out"
 mv -f "$tmp/$name" "$out/$name.new"
 mv -f "$out/$name.new" "$out/$name"
