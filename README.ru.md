@@ -129,6 +129,7 @@ Claude Code останавливает команду.
 | **Ссылки в `.env`** | `TOKEN=secret:MY_TOKEN` вместо значения; `secret import` переносит готовый `.env` |
 | **Приложение «Пароли»** | `secret passwords push NAME --site SITE --user USER` кладёт значение в «Пароли» macOS (связка ключей iCloud), `status` сравнивает без значений. Код, который показывает macOS, вводится в окне SecretBar |
 | **Cookie Safari** | `secret cookie pull` переносит cookie сессии из Safari в хранилище, и агент работает на сайте без API. Значение не попадает в чат |
+| **Вкладка Safari** | `secret safari fill` вставляет значение в форму открытой вкладки Safari, `secret safari fetch` отправляет запрос с сессией этой вкладки. Каждый запуск вы подтверждаете в окне |
 | **Журнал доступа** | `secret log`: кто (`agent` или `human`), когда, какие секреты. Значений в журнале нет |
 | **Хук Claude Code** | останавливает команды агента, которые печатают значения |
 | **Touch ID** | в хранилище Secure Enclave ключ из чипа Mac работает только после Touch ID или Apple Watch. В файловом keychain — защищённый режим: значения читает только подписанный helper |
@@ -262,6 +263,30 @@ secret run --mask --cookie-jar SHOP_SESSION --update -- \
   `pull` или `cookie ls` видит известный session cookie, он печатает `session cookie not on disk:
   capture it with the Safari extension (secret cookie import --as NAME)`.
 
+**Открытая вкладка Safari**
+
+```sh
+secret safari fill SHOP_ADMIN_PASSWORD --site shop.example             # единственное видимое поле пароля
+secret safari fill SHOP_API_TOKEN --site shop.example --field '#token' # поле по CSS-селектору
+secret safari fetch --site shop.example /api/orders                    # запрос с вашей сессией
+printf '{"paid":true}' | secret safari fetch --site shop.example -X PATCH \
+  -H 'Content-Type: application/json' --data-stdin /api/orders/7
+secret cookie pull shop.example --all --tab --as SHOP_JAR              # ещё и сессионные cookie без HttpOnly
+```
+
+- Один раз включите настройку: Safari, «Настройки», «Дополнения», «Показывать функции для
+  веб-разработчиков», затем раздел разработчика, «Allow JavaScript from Apple Events». macOS также
+  спросит, может ли терминал управлять Safari. Пока настройка включена, каждое приложение с таким
+  доступом может выполнять JavaScript в ваших вкладках.
+- Откройте сайт и войдите сами. `--site` — точный хост: `www.shop.example` — уже другой сайт.
+  Работает только `https`, а `http` — только для `localhost`.
+- Каждый `fill` и каждый `fetch` вы подтверждаете в окне. YOLO убирает это окно.
+- `fill` не отправляет форму. Страница получает значение, и её скрипты могут его прочитать.
+- `fetch` отправляет и HttpOnly cookie: их добавляет Safari. Агент видит ответ сайта, но не cookie.
+  Во время запроса вкладка не реагирует.
+- Хук Claude Code останавливает команды `osascript`, которые читают cookie, хранилище или поля
+  страницы. Скрипт в файле он не видит.
+
 <details>
 <summary><b>Полный справочник</b></summary>
 
@@ -288,11 +313,14 @@ secret run --mask --cookie-jar SHOP_SESSION --update -- \
 | `secret cookie ls [--profile ID] DOMAIN` | список cookie Safari для DOMAIN во всех профилях (cookie `.example.com` покрывает и поддомены): имя, путь, `Secure`/`HTTPOnly`, срок, профиль. Значений нет. Нужен Full Disk Access |
 | `secret cookie pull DOMAIN NAME --as SECRET [--path PATH] [--profile ID]` | записать значение cookie Safari в SECRET с комментарием `safari cookie DOMAIN NAME, profile PROFILE` и датой протухания cookie. `--path` выбирает одну из cookie с одним именем. При нескольких профилях берётся cookie с самой поздней датой; `--profile` выбирает профиль |
 | `secret cookie pull DOMAIN --all --as SECRET [--profile ID]` | записать все persistent cookie Safari для DOMAIN как один cookie-jar |
+| `secret cookie pull DOMAIN --all --tab --as SECRET` | взять ещё и cookie, которые JavaScript видит в открытой вкладке Safari с точным хостом DOMAIN: сессионные cookie без HttpOnly |
 | `secret cookie bridge token\|start\|stop` | loopback-демон для расширения Safari: `token` печатает токен спаривания (создаёт `bridge.json`, 0600), `start` и `stop` запускают и останавливают демон |
 | `secret cookie import --as SECRET [--domain D] [--replace]` | прочитать cookie-jar в формате Netscape из stdin и записать как cookie-jar SECRET (base64); источник для session-only cookie — расширение Safari. Если SECRET уже есть, cookie сливаются со старыми (ключ `domain|path|name`, новый побеждает); слияние читает SECRET, поэтому просит Touch ID. `--replace` перезаписывает и SECRET не читает |
 | `secret cookie ls --jar SECRET` | список cookie в jar: имя, домен, флаги, срок; значений нет |
 | `secret cookie orca SECRET [--page ID] [--ua safari\|keep\|STRING]` | загрузить jar в браузер Orca: новая вкладка на сайте или вкладка ID. Значения идут через файл с правами 600, который сразу удаляется, и никогда через `argv`. Если в jar есть `cf_clearance`, вкладка шлёт User-Agent установленного Safari. Orca хранит эти cookie без HttpOnly, как сессионные |
 | `secret run --cookie-jar SECRET [--update] -- CMD` | записать jar во временный файл (права 600), путь в `$SECRET_COOKIE_JAR`, удалить после CMD; `--update` сохраняет изменения |
+| `secret safari fill NAME --site SITE [--field CSS]` | вставить значение в поле открытой вкладки Safari с сайтом SITE; без `--field` — в единственное видимое поле пароля. Каждый запуск человек подтверждает в окне |
+| `secret safari fetch --site SITE [-X METHOD] [-H 'NAME: VALUE']... [--data-stdin] PATH` | отправить запрос из открытой вкладки Safari с её сессией. Тело ответа идёт в stdout, статус — в stderr; при статусе 400 и выше код выхода 1. Каждый запуск человек подтверждает в окне |
 | `secret mv [-f] OLD NEW` | переименовать со значением, комментарием и сроком |
 | `secret rm NAME` | удалить |
 | `secret run [--mask\|--no-mask] [-e FILE]... [SPEC...] -- CMD` | запустить CMD с секретами в окружении. SPEC — `NAME` или `VAR=NAME`. Без SPEC и `-e` читает `./.env`. Под Claude Code (`CLAUDECODE`) вывод маскируется всегда, `--no-mask` не действует |

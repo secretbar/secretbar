@@ -131,6 +131,7 @@ Code hook stops the command.
 | **GitHub Actions** | `secret gh NAME -R owner/repo` sends a value to `gh secret set` through stdin, after a confirmation dialog |
 | **Passwords app** | `secret passwords push NAME --site SITE --user USER` puts the value into the Passwords app of macOS (iCloud Keychain), `status` compares without values. You type the code that macOS shows in a SecretBar window |
 | **Safari cookies** | `secret cookie pull` moves a session cookie from Safari into the store, so the agent acts on a site without an API. The value never reaches the chat |
+| **Safari tab** | `secret safari fill` puts a value into a form of the open Safari tab, `secret safari fetch` sends a request with the session of that tab. You confirm each run in a window |
 | **Access log** | `secret log`: who (`agent` or `human`), when, which secrets. No values in the log |
 | **Claude Code hook** | stops agent commands that would print values |
 | **Touch ID** | in the Secure Enclave store the key from the chip works only after Touch ID or Apple Watch |
@@ -265,6 +266,29 @@ the shell that runs `secret run` would expand it to empty too early.
   `pull` or `cookie ls` sees a known session cookie, it prints `session cookie not on disk: capture
   it with the Safari extension (secret cookie import --as NAME)`.
 
+**The open Safari tab**
+
+```sh
+secret safari fill SHOP_ADMIN_PASSWORD --site shop.example             # the only visible password field
+secret safari fill SHOP_API_TOKEN --site shop.example --field '#token' # a field by its CSS selector
+secret safari fetch --site shop.example /api/orders                    # a request with your session
+printf '{"paid":true}' | secret safari fetch --site shop.example -X PATCH \
+  -H 'Content-Type: application/json' --data-stdin /api/orders/7
+secret cookie pull shop.example --all --tab --as SHOP_JAR              # also session cookies without HttpOnly
+```
+
+- Turn the setting on once: Safari, Settings, Advanced, "Show features for web developers", then
+  Developer, "Allow JavaScript from Apple Events". macOS also asks to let your terminal app control
+  Safari. With the setting on, each app that may control Safari can run JavaScript in your tabs.
+- Open the site and log in yourself. `--site` is the exact host: `www.shop.example` is another site.
+  Only `https` works, and `http` for `localhost`.
+- You confirm each `fill` and each `fetch` in a window. YOLO removes the window.
+- `fill` does not send the form. The page gets the value, so its scripts can read it.
+- `fetch` sends the HttpOnly cookies too, because Safari adds them. The agent sees the answer of
+  the site, not the cookies. The tab does not react during the request.
+- The Claude Code hook stops `osascript` commands that read cookies, the storage or the fields of a
+  page. It does not see a script in a file.
+
 <details>
 <summary><b>Full reference</b></summary>
 
@@ -291,11 +315,14 @@ the shell that runs `secret run` would expand it to empty too early.
 | `secret cookie ls [--profile ID] DOMAIN` | list the Safari cookies of DOMAIN in all profiles (a cookie of `.example.com` also covers its subdomains): name, path, `Secure`/`HTTPOnly`, expiry, profile. Prints no values. Needs Full Disk Access |
 | `secret cookie pull DOMAIN NAME --as SECRET [--path PATH] [--profile ID]` | store the value of the Safari cookie as SECRET with the comment `safari cookie DOMAIN NAME, profile PROFILE` and the cookie expiry date. `--path` picks one of several cookies with the same name. With several profiles, the cookie that expires last; `--profile` picks a profile |
 | `secret cookie pull DOMAIN --all --as SECRET [--profile ID]` | store all persistent Safari cookies of DOMAIN as one cookie jar |
+| `secret cookie pull DOMAIN --all --tab --as SECRET` | also take the cookies that JavaScript sees in the open Safari tab of the exact host DOMAIN: session cookies without HttpOnly |
 | `secret cookie bridge token\|start\|stop` | the loopback daemon for the Safari extension: `token` prints the pairing token (creates `bridge.json`, 0600), `start` and `stop` run and end the daemon |
 | `secret cookie import --as SECRET [--domain D] [--replace]` | read a Netscape cookie jar from stdin and store it as a cookie jar SECRET (base64); the Safari extension is the source for session-only cookies. If SECRET exists, the cookies are merged into it (key `domain|path|name`, the new one wins); the merge reads SECRET, so it asks for Touch ID. `--replace` overwrites and does not read SECRET |
 | `secret cookie ls --jar SECRET` | list the cookies of a jar: name, domain, flags, expiry; no values |
 | `secret cookie orca SECRET [--page ID] [--ua safari\|keep\|STRING]` | load the jar into the Orca browser: a new tab on the site, or the tab ID. The values go through a 0600 file that is deleted at once, never through `argv`. With `cf_clearance` in the jar, the tab sends the User-Agent of the installed Safari. Orca keeps the cookies without HttpOnly, as session cookies |
 | `secret run --cookie-jar SECRET [--update] -- CMD` | write the jar to a temp file (mode 600), path in `$SECRET_COOKIE_JAR`, delete it after CMD; `--update` saves changes back |
+| `secret safari fill NAME --site SITE [--field CSS]` | put the value into a field of the open Safari tab of SITE; without `--field`, the only visible password field. A human confirms each run |
+| `secret safari fetch --site SITE [-X METHOD] [-H 'NAME: VALUE']... [--data-stdin] PATH` | send a request from the open Safari tab of SITE with its session. The body goes to stdout, the status to stderr; exit 1 for a status of 400 or more. A human confirms each run |
 | `secret mv [-f] OLD NEW` | rename with the value, comment and expiry date |
 | `secret rm NAME` | delete |
 | `secret run [--mask\|--no-mask] [-e FILE]... [SPEC...] -- CMD` | run CMD with secrets in its environment. SPEC is `NAME` or `VAR=NAME`. Without SPEC and `-e` it reads `./.env`. Under Claude Code (`CLAUDECODE`) the output is always masked and `--no-mask` has no effect |

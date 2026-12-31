@@ -56,9 +56,18 @@ my @rules = (
   [ qr/$at\borca\s+(?:\S+\s+)*?cookie\s+get\b/, 'orca cookie get shows the cookie values' ],
   [ qr/$at\borca\s$seg--command[\s=]+["']?\s*cookies\b(?!\s+(?:set|clear)\b)/, 'agent-browser cookies shows the cookie values' ],
   [ qr/$at\borca\s$seg\bdocument\s*(?:\.\s*cookie\b|\[\s*["']cookie)/, 'document.cookie shows the cookie values' ],
-  [ qr/\bSECRET_(?:APP|OPEN|APPS_DIR|AUTH_HELPER|CONFIG|AUTH_STAMP|VAULT_HELPER|STORE_MODE|GH|CONFIRM|PASSWORDS_HELPER|PASSWORDS_CODE|PASSWORDS_TEST_APP|ORCA|SAFARI_APP|TEST_[A-Z_]+)=/, 'these variables are for tests only' ],
+  # 050: only the user opens Safari to JavaScript from Apple Events
+  [ qr/$at(?:\S*\/)?defaults\s$seg\bAllowJavaScriptFromAppleEvents\b$seg\s(?:1|-bool|-int|true|yes)/i, 'only the user changes this setting of Safari' ],
+  [ qr/\bSECRET_(?:APP|OPEN|APPS_DIR|AUTH_HELPER|CONFIG|AUTH_STAMP|VAULT_HELPER|STORE_MODE|GH|CONFIRM|PASSWORDS_HELPER|PASSWORDS_CODE|PASSWORDS_TEST_APP|ORCA|SAFARI_APP|SAFARI_OSA|TEST_[A-Z_]+)=/, 'these variables are for tests only' ],
 );
 for my $r (@rules) { block($r->[1]) if $cmd =~ $r->[0]; }
+
+# 050: osascript can run JavaScript in a page of Safari. The script has many lines, so the whole
+# command is checked.
+if ($cmd =~ /$at(?:\S*\/)?osascript\b/ && $cmd =~ /do\s*JavaScript/i
+    && $cmd =~ /\bdocument\s*(?:\.\s*cookie\b|\[\s*\\?["']cookie)|\b(?:cookieStore|localStorage|sessionStorage|indexedDB)\b|\.\s*value\b(?!\s*=[^=])/) {
+  block('JavaScript in Safari shows cookies, the storage or the fields of the page');
+}
 
 # Only secret calls the store helper. A part of a command that only looks at the file
 # (signature, size, hash) passes if it has no $( and no backquote (023).
