@@ -66,7 +66,8 @@ enum AccessEvent: Equatable {
             out.append(.yoloOff)
         }
         if let l = new.lease {
-            if let old, old.lease != l, l.count >= (old.lease?.count ?? 0) { out.append(.lease(l)) }
+            // the end comes from two clocks: some seconds are not a change
+            if let old, old.lease?.count != l.count || abs((old.lease?.end ?? 0) - l.end) > 5, l.count >= (old.lease?.count ?? 0) { out.append(.lease(l)) }
         } else if old == nil || old?.lease != nil {
             out.append(.leaseEnded)
         }

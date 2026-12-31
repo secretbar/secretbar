@@ -39,37 +39,36 @@ struct GeneralSettings: View {
 
 struct TouchIDSettings: View {
     @Environment(Store.self) private var store
-    @State private var minutes = 30
+
+    // Seconds; -1: unknown. It writes only on a choice of the owner, not when the view opens.
+    private var idle: Binding<Int> {
+        Binding(get: { store.status.idle ?? -1 }, set: { s in
+            guard s >= 0, s != store.status.idle else { return }
+            Task { await store.setGrace(s) }
+        })
+    }
 
     var body: some View {
         Form {
             Section {
-                Picker("No question after Touch ID", selection: $minutes) {
+                Picker("No question after Touch ID", selection: idle) {
                     Text("Ask every time").tag(0)
-                    Text("5 idle minutes").tag(5)
-                    Text("15 idle minutes").tag(15)
-                    Text("30 idle minutes").tag(30)
-                    Text("60 idle minutes").tag(60)
-                }
-                .onChange(of: minutes) { _, m in
-                    guard m * 60 != (store.status.idle ?? -1) else { return }
-                    Task {
-                        await store.setGrace(m * 60)
-                        readMinutes()
+                    Text("5 idle minutes").tag(300)
+                    Text("15 idle minutes").tag(900)
+                    Text("30 idle minutes").tag(1800)
+                    Text("60 idle minutes").tag(3600)
+                    // another value from the terminal, or no answer of the helper
+                    if ![0, 300, 900, 1800, 3600].contains(idle.wrappedValue) {
+                        Text(verbatim: store.status.idle.map(Format.duration) ?? "—").tag(idle.wrappedValue)
                     }
                 }
+                .disabled(store.busy != nil || store.status.idle == nil)
                 LabeledContent("Now", value: store.statusLine)
             } footer: {
                 Text("Idle time is the time without requests for secrets. The limit is 8 hours. A screen lock or sleep ends it at once. A change needs Touch ID.")
             }
             Section { YoloRow() }
         }
-        .onAppear(perform: readMinutes)
-    }
-
-    // Also after a refused Touch ID: the picker goes back to the real value.
-    private func readMinutes() {
-        if let i = store.status.idle { minutes = i / 60 }
     }
 }
 

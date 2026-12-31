@@ -154,8 +154,14 @@ enum SpotlightIndex {
             let lock = NSLock()
             var n = 0
             q.foundItemsHandler = { items in lock.withLock { n += items.count } }
-            q.completionHandler = { error in done.resume(returning: error == nil ? lock.withLock { n } : nil) }
+            var open = true
+            func finish(_ result: Int?) {
+                guard lock.withLock({ defer { open = false }; return open }) else { return }
+                done.resume(returning: result)
+            }
+            q.completionHandler = { error in finish(error == nil ? lock.withLock { n } : nil) }
             q.start()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { finish(nil); q.cancel() }
         }
     }
 }

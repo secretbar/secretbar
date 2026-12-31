@@ -297,8 +297,8 @@ secret cookie pull shop.example --all --tab --as SHOP_JAR              # also se
 | `secret init` | create the keychain, set its password, add it to Keychain Access |
 | `secret unlock`, `secret lock` | unlock, lock |
 | `secret ask NAME [TEXT]` | a macOS dialog with hidden input; the value is stored as NAME |
-| `secret set [-c COMMENT] [-x YYYY-MM-DD] NAME [VALUE]` | store from stdin, from the terminal (hidden input) or from VALUE |
-| `secret gen [-l LEN] [-s alnum\|symbols\|hex] [-c COMMENT] [-f] NAME` | a random value, LEN 8–256 (default 32); the value is not printed |
+| `secret set [--new] [-c COMMENT] [-x YYYY-MM-DD] NAME [VALUE]` | store from stdin, from the terminal (hidden input) or from VALUE; `--new` refuses an existing name |
+| `secret gen [-l LEN] [-s alnum\|symbols\|hex] [-c COMMENT] [-x YYYY-MM-DD] [-f] NAME` | a random value, LEN 8–256 (default 32); the value is not printed |
 | `secret note NAME [COMMENT]` | set or show the comment |
 | `secret expire NAME YYYY-MM-DD\|none` | set or remove the expiry date |
 | `secret ls [-l]` | names; `-l` adds the expiry date and the comment |

@@ -93,7 +93,10 @@ struct CommandResult {
     let status: Int32
     let out: String
     let err: String
+    var timedOut = false
     var ok: Bool { status == 0 }
+    // The reason can be above the last line: "not confirmed", then "cannot read NAME".
+    var refused: Bool { err.contains("not confirmed") }
     // The last line of stderr without the "secret: " prefix: the message for the user.
     var message: String {
         let line = err.split(separator: "\n").last.map(String.init) ?? out.split(separator: "\n").last.map(String.init) ?? ""
@@ -146,7 +149,8 @@ enum Paths {
 // Runs a command off the main thread. CLAUDECODE goes away: the app works for a human, so the
 // access log marks it "human" and `run` does not force the mask.
 // `via` goes to the access log of `secret` as the source: "secretbar" or "shortcuts" (014).
-func runCommand(_ path: String, _ args: [String], input: Data? = nil, via: String = "secretbar") async -> CommandResult {
+// `timeout`: the agent answers one request at a time, so `status` waits while a Touch ID window is open.
+func runCommand(_ path: String, _ args: [String], input: Data? = nil, via: String = "secretbar", timeout: Double? = nil) async -> CommandResult {
     await withCheckedContinuation { cont in
         DispatchQueue.global(qos: .userInitiated).async {
             let p = Process()
@@ -165,7 +169,11 @@ func runCommand(_ path: String, _ args: [String], input: Data? = nil, via: Strin
                 cont.resume(returning: CommandResult(status: -1, out: "", err: "\(path): \(error.localizedDescription)"))
                 return
             }
-            if let d = input { inp.fileHandleForWriting.write(d) }
+            let limit = DispatchWorkItem { if p.isRunning { p.terminate() } }
+            if let t = timeout { DispatchQueue.global().asyncAfter(deadline: .now() + t, execute: limit) }
+            // a command that ends before it reads its input must not end the app (SIGPIPE)
+            _ = fcntl(inp.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            if let d = input { try? inp.fileHandleForWriting.write(contentsOf: d) }
             try? inp.fileHandleForWriting.close()
             var e = Data()
             let group = DispatchGroup()
@@ -174,9 +182,11 @@ func runCommand(_ path: String, _ args: [String], input: Data? = nil, via: Strin
             let o = out.fileHandleForReading.readDataToEndOfFile()
             group.wait()
             p.waitUntilExit()
+            limit.cancel()
             cont.resume(returning: CommandResult(status: p.terminationStatus,
                                                  out: String(decoding: o, as: UTF8.self),
-                                                 err: String(decoding: e, as: UTF8.self)))
+                                                 err: String(decoding: e, as: UTF8.self),
+                                                 timedOut: timeout != nil && p.terminationReason == .uncaughtSignal))
         }
     }
 }
@@ -185,12 +195,22 @@ func runCommand(_ path: String, _ args: [String], input: Data? = nil, via: Strin
 
 enum Parse {
     static func day(_ s: String) -> Date? {
-        guard s.count == 10 else { return nil }
+        s.count == 10 ? dayFormat.date(from: s) : nil
+    }
+    // One for all: a new formatter for each secret made the list of expiring secrets slow.
+    static let dayFormat: DateFormatter = {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: s)
+        return f
+    }()
+
+    // The id of a log line: its text and its number among equal lines. It stays when the log grows.
+    private static func lineID(_ kind: String, _ line: Substring, _ seen: inout [Substring: Int]) -> String {
+        seen[line, default: 0] += 1
+        return "\(kind)\(seen[line]!) \(line)"
     }
 
     // `secret-vault list`: NAME<TAB>COMMENT<TAB>EXPIRY, "-" for empty.
@@ -230,10 +250,11 @@ enum Parse {
     // Access log of `secret`: TIME<TAB>OP<TAB>WHO<TAB>NAMES<TAB>DETAIL. No values in it.
     static func access(_ text: String) -> [ActivityEntry] {
         let iso = ISO8601DateFormatter()
-        return text.split(separator: "\n").enumerated().compactMap { i, line in
+        var seen = [Substring: Int]()
+        return text.split(separator: "\n").compactMap { line in
             let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 4 else { return nil }
-            return ActivityEntry(id: "a\(i)", time: iso.date(from: f[0]),
+            return ActivityEntry(id: lineID("a", line, &seen), time: iso.date(from: f[0]),
                                  kind: .access(op: f[1], who: f[2], names: f[3], detail: f.count > 4 && f[4] != "-" ? f[4] : ""))
         }
     }
@@ -241,7 +262,8 @@ enum Parse {
     // Agent log of the helper: "TIME pid=N touch id asked: REASON", "... touch id confirmed after 0.7s".
     static func touchID(_ text: String) -> [ActivityEntry] {
         let iso = ISO8601DateFormatter()
-        return text.split(separator: "\n").enumerated().compactMap { i, line in
+        var seen = [Substring: Int]()
+        return text.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: " ", maxSplits: 2).map(String.init)
             guard parts.count == 3, parts[2].hasPrefix("touch id ") else { return nil }
             let rest = String(parts[2].dropFirst(9))
@@ -250,14 +272,19 @@ enum Parse {
             else if rest.hasPrefix("confirmed") { result = "confirmed"; detail = rest }
             else if rest.hasPrefix("refused") { result = "refused"; detail = rest }
             else { return nil }
-            return ActivityEntry(id: "t\(i)", time: iso.date(from: parts[0]), kind: .touchID(result: result, detail: detail))
+            return ActivityEntry(id: lineID("t", line, &seen), time: iso.date(from: parts[0]), kind: .touchID(result: result, detail: detail))
         }
     }
 
     // Both logs, newest first.
     static func activity(access: String, agent: String, limit: Int) -> [ActivityEntry] {
         let all = Parse.access(access) + Parse.touchID(agent)
-        return Array(all.sorted { ($0.time ?? .distantPast) > ($1.time ?? .distantPast) }.prefix(limit))
+        // in the same second, the later line first
+        let sorted = all.enumerated().sorted {
+            let a = $0.element.time ?? .distantPast, b = $1.element.time ?? .distantPast
+            return a == b ? $0.offset > $1.offset : a > b
+        }
+        return sorted.prefix(limit).map(\.element)
     }
 
     static let other = String(localized: "Other")
@@ -283,13 +310,18 @@ enum Parse {
         return validName(name) ? (name, ()) : nil
     }
 
-    // References KEY=secret:NAME in the text of a dotenv file: (key, name).
+    // References KEY=secret:NAME in the text of a dotenv file: (key, name). The rules of parse_line
+    // in bin/secret: quotes, spaces around the value, CRLF; a comment is not a reference.
     static func references(_ text: String) -> [(key: String, name: String)] {
         var out = [(key: String, name: String)]()
-        for line in text.split(separator: "\n") {
-            guard let r = line.range(of: "=secret:") else { continue }
-            let name = line[r.upperBound...].prefix { $0.isLetter || $0.isNumber || "_.-".contains($0) }
-            var key = line[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
+            var value = line[line.index(after: eq)...].drop { $0 == " " || $0 == "\t" }
+            if let q = value.first, q == "\"" || q == "'" { value = value.dropFirst() }
+            guard value.hasPrefix("secret:") else { continue }
+            let name = value.dropFirst(7).prefix { $0.isLetter || $0.isNumber || "_.-".contains($0) }
+            var key = line[..<eq].trimmingCharacters(in: .whitespaces)
             if key.hasPrefix("export ") { key = String(key.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
             // the key goes to the card and to the clipboard: a variable name only, else no key
             // (a .env of a cloned repo can hold any text before =secret:)
@@ -362,6 +394,10 @@ final class Store {
     let demo: Bool
     @ObservationIgnored private var tick = 0
     @ObservationIgnored private var watcher: Watcher?
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var refreshAgain = false
+    @ObservationIgnored private var running = 0  // actions in progress; `busy` ends with the last one
+    @ObservationIgnored private var scan: Task<Void, Never>?
     @ObservationIgnored private var known: Status?  // the last good status, for the notifications (043)
 
     // The result of the last action, for a few seconds (044).
@@ -395,9 +431,10 @@ final class Store {
     // MARK: state
 
     var grace: Grace { status.grace }
-    var isOpen: Bool { if case .active = grace { return true } else { return false } }
+    // A read is possible without a question: the grace time, YOLO or a lease. Lock ends all three.
+    var isOpen: Bool { grace != .off || status.yolo != nil || status.lease != nil }
     var expiring: [Secret] {
-        secrets.filter { ($0.daysLeft() ?? 99) <= 30 }.sorted { ($0.daysLeft() ?? 0) < ($1.daysLeft() ?? 0) }
+        secrets.filter { ($0.daysLeft() ?? 99) <= 30 }.sorted { $0.expiry < $1.expiry }
     }
     var expiredCount: Int { secrets.filter { ($0.daysLeft() ?? 1) < 0 }.count }
     var soonCount: Int { secrets.filter { if let d = $0.daysLeft() { return d >= 0 && d <= 30 } else { return false } }.count }
@@ -415,8 +452,13 @@ final class Store {
 
     var statusLine: String {
         if let p = problem { return p }
+        if let n = status.yolo { return String(localized: "YOLO on: \(n) secrets, no Touch ID for agents") }
         switch grace {
-        case .off: return String(localized: "Closed · the next read asks for Touch ID")
+        case .off:
+            if let l = status.lease {
+                return String(localized: "Leased names: \(l.count) · until \(l.endDate.formatted(date: .omitted, time: .shortened))")
+            }
+            return String(localized: "Closed · the next read asks for Touch ID")
         case .active(let left, _, _): return String(localized: "Open · \(Format.duration(left)) more without a question")
         }
     }
@@ -445,8 +487,9 @@ final class Store {
     private func poll() async {
         tick += 1
         if visibleWindows > 0 || tick % 6 == 0 { await refreshStatus() }
-        if tick % 720 == 0 { await checkNotifications() }  // every hour
-        if tick % 120 == 0 { await healSpotlight() }  // every 10 minutes
+        // not awaited: a question of the system must not stop the poll
+        if tick % 720 == 0 { Task { await checkNotifications() } }  // every hour
+        if tick % 120 == 0 { Task { await healSpotlight() } }  // every 10 minutes
     }
 
     // The command changed the store or wrote to a log (045).
@@ -463,14 +506,26 @@ final class Store {
         refreshReferences()
     }
 
+    // One request at a time; a call during a request makes one more after it.
     func refreshStatus() async {
         guard !demo else { return }
+        if refreshing { refreshAgain = true; return }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            await readStatus()
+        } while refreshAgain
+    }
+
+    private func readStatus() async {
         storeOn = Paths.modeText == "vault"
-        guard storeOn else { problem = String(localized: "The Secure Enclave store is off. Run: secret migrate --backup FILE"); return }
-        let r = await runCommand(Paths.store, ["status"])
+        guard storeOn else { status = Status(); problem = String(localized: "The Secure Enclave store is off. Run: secret migrate --backup FILE"); return }
+        let r = await runCommand(Paths.store, ["status"], timeout: 5)
+        if r.timedOut { return }  // a Touch ID window is open: the last state stays
         guard r.ok, let s = Parse.status(r.out) else {
             problem = String(localized: "The helper does not start. Run: \(Paths.root)/install.sh")
-            status.grace = .off
+            status = Status()
             return
         }
         problem = nil
@@ -483,7 +538,7 @@ final class Store {
 
     func refreshList() async {
         guard !demo else { return }
-        let r = await runCommand(Paths.store, ["list"])
+        let r = await runCommand(Paths.store, ["list"], timeout: 10)
         guard r.ok else { return }
         let list = Parse.list(r.out)
         if list != secrets {
@@ -494,16 +549,30 @@ final class Store {
 
     func refreshActivity() {
         guard !demo else { return }
-        let a = (try? String(contentsOfFile: Paths.accessLog, encoding: .utf8)) ?? ""
-        let g = (try? String(contentsOfFile: Paths.agentLog, encoding: .utf8)) ?? ""
-        activity = Parse.activity(access: String(a.suffix(200_000)), agent: String(g.suffix(200_000)), limit: 40)
+        Task.detached(priority: .userInitiated) {
+            let list = Parse.activity(access: Store.tail(Paths.accessLog), agent: Store.tail(Paths.agentLog), limit: 40)
+            await MainActor.run { if Store.shared.activity != list { Store.shared.activity = list } }
+        }
+    }
+
+    // The last whole lines of a log, 64 KB at most.
+    nonisolated static func tail(_ path: String, bytes: UInt64 = 65_536) -> String {
+        guard let h = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0, start = size > bytes ? size - bytes : 0
+        try? h.seek(toOffset: start)
+        let text = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
+        guard start > 0 else { return text }
+        return text.firstIndex(of: "\n").map { String(text[text.index(after: $0)...]) } ?? ""
     }
 
     // .env files under the projects folder, 4 levels deep, without node_modules, .git, venvs.
     func refreshReferences() {
         guard !demo else { return }
-        Task.detached(priority: .utility) {
+        scan?.cancel()
+        scan = Task.detached(priority: .utility) {
             let (map, keys) = Store.scanReferences(root: Paths.projects)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 Store.shared.references = map
                 Store.shared.envKeys = keys
@@ -517,7 +586,7 @@ final class Store {
         let skip: Set<String> = ["node_modules", ".git", ".venv", "venv", "site-packages", "Library", ".Trash", "OrbStack"]
         guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: root), includingPropertiesForKeys: [.isDirectoryKey],
                                                      options: [.skipsPackageDescendants]) else { return (map, keys) }
-        while let url = e.nextObject() as? URL {
+        while !Task.isCancelled, let url = e.nextObject() as? URL {
             let name = url.lastPathComponent
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 if skip.contains(name) || e.level > 4 { e.skipDescendants() }
@@ -570,7 +639,8 @@ final class Store {
         // Shortcuts shows its own dialog with the result.
         let origin = NSApp.keyWindow, notify = via != "shortcuts"
         busy = label
-        defer { busy = nil }
+        running += 1
+        defer { running -= 1; if running == 0 { busy = nil } }
         let r = await runCommand(Paths.secret, args, input: input, via: via)
         if r.ok {
             show(done, symbol: symbol, origin: origin, notify: notify)
@@ -579,7 +649,7 @@ final class Store {
             refreshActivity()
         } else {
             let m = r.message
-            show(m.contains("not confirmed") ? String(localized: "Touch ID not confirmed") : m.isEmpty ? String(localized: "Error") : m,
+            show(r.refused ? String(localized: "Touch ID not confirmed") : m.isEmpty ? String(localized: "Error") : m,
                  symbol: "xmark.octagon.fill", error: true, origin: origin, notify: notify)
         }
         return r.ok
@@ -604,8 +674,10 @@ final class Store {
         guard !demo else { return true }
         let origin = NSApp.keyWindow
         busy = "Lock"
+        running += 1
         let r = await runCommand(Paths.store, ["lock"])
-        busy = nil
+        running -= 1
+        if running == 0 { busy = nil }
         await refreshStatus()
         show(r.ok ? String(localized: "Locked") : r.message, symbol: "lock.fill", error: !r.ok, origin: origin, notify: notify)
         return r.ok
@@ -634,16 +706,16 @@ final class Store {
     }
 
     func add(name: String, comment: String, expiry: String, value: String) async -> Bool {
-        var args = ["set", "-c", comment]
+        var args = ["set", "--new", "-c", comment]
         if !expiry.isEmpty { args += ["-x", expiry] }
         args.append(name)
         return await perform("Save \(name)", args, input: Data(value.utf8), done: String(localized: "\(name) saved"))
     }
 
     func generate(name: String, comment: String, expiry: String, length: Int, charset: String) async -> Bool {
-        guard await perform("Generate \(name)", ["gen", "-l", String(length), "-s", charset, "-c", comment, name], done: String(localized: "\(name) generated")) else { return false }
-        if !expiry.isEmpty { return await perform("Expiry \(name)", ["expire", name, expiry], done: String(localized: "\(name) generated")) }
-        return true
+        var args = ["gen", "-l", String(length), "-s", charset, "-c", comment]
+        if !expiry.isEmpty { args += ["-x", expiry] }
+        return await perform("Generate \(name)", args + [name], done: String(localized: "\(name) generated"))
     }
 
     func update(_ s: Secret, comment: String, expiry: String, newValue: String) async -> Bool {
@@ -696,6 +768,7 @@ final class Store {
         guard spotlight else { return }
         let entities = secrets.map(SecretEntity.init)
         try? await index.indexAppEntities(entities)
+        if !spotlight { try? await index.deleteAllSearchableItems() }  // turned off meanwhile
     }
 
     // The system can empty the index of the app after it was built, for example on a reinstall.
@@ -825,16 +898,47 @@ enum SelfTest {
         check("link: others are refused", link("secretbar://copy/A") == nil && link("https://open/A") == nil && link("secretbar://open/a%20b") == nil)
         check("dialog: unknown kinds are refused", DialogRequest.parse([]) == nil && DialogRequest.parse(["get", "A"]) == nil
               && DialogRequest.parse(["password"]) == nil && DialogRequest.parse(["ask", "A B"]) == nil && DialogRequest.parse(["github", "A"]) == nil)
-        check("dialog: ask has a hidden field and the name", { let r = DialogRequest.parse(["ask", "SHOP_KEY", "the text"]); return r?.input == true && r?.title.contains("SHOP_KEY") == true && r?.text == "the text" }())
+        check("dialog: ask has a hidden field and the name", { let r = DialogRequest.parse(["ask", "SHOP_KEY", "the text"]); return r?.input == true && r?.title.contains("SHOP_KEY") == true && r?.text.hasSuffix("the text") == true && r?.text != "the text" }())
+        check("dialog: no control or bidi characters of the caller", DialogRequest.plain("a\nb\u{202E}c\u{7}") == "a b c " && DialogRequest.plain(String(repeating: "x", count: 900)).count == 401)
         check("dialog: passwords asks for the code and shows the names", { let r = DialogRequest.parse(["passwords", "push", "SHOP_KEY", "BILLING_KEY"]); return r?.code == true && r?.input == true && r?.text.contains("SHOP_KEY, BILLING_KEY") == true }())
         check("dialog: passwords refuses a bad action or name", DialogRequest.parse(["passwords", "push"]) == nil && DialogRequest.parse(["passwords", "delete", "A"]) == nil && DialogRequest.parse(["passwords", "pull", "a b"]) == nil)
-        check("dialog: safari shows the site, the secret and the request", { let f = DialogRequest.parse(["safari-fill", "SHOP_KEY", "shop.example", "#pw"]), r = DialogRequest.parse(["safari-fetch", "shop.example", "POST /api"]); return f?.input == false && f?.title.contains("SHOP_KEY") == true && f?.title.contains("shop.example") == true && f?.text == "#pw" && r?.input == false && r?.title.contains("shop.example") == true && r?.text == "POST /api" && DialogRequest.parse(["safari-fill", "SHOP_KEY"]) == nil }())
+        check("dialog: safari shows the site, the secret and the request", { let f = DialogRequest.parse(["safari-fill", "SHOP_KEY", "shop.example", "#pw"]), r = DialogRequest.parse(["safari-fetch", "shop.example", "POST /api"]); return f?.input == false && f?.title.contains("SHOP_KEY") == true && f?.title.contains("shop.example") == true && f?.text.hasSuffix("#pw") == true && f?.text != "#pw" && f?.button != r?.button && r?.input == false && r?.title.contains("shop.example") == true && r?.text == "POST /api" && DialogRequest.parse(["safari-fill", "SHOP_KEY"]) == nil }())
         check("dialog: github shows the target", { let r = DialogRequest.parse(["github", "SHOP_KEY", "DEPLOY", "-R o/r"]); return r?.input == false && r?.title.contains("SHOP_KEY") == true && r?.text.contains("DEPLOY") == true && r?.text.contains("-R o/r") == true }())
         let refs = Parse.references("A=secret:X_ONE\nB=plain\nexport C=secret:Y.two-3\n")
         check("references", refs.map(\.name) == ["X_ONE", "Y.two-3"])
         check("references: keys", refs.map(\.key) == ["A", "C"])
         check("references: a key that is not a name is dropped",
               Parse.references("curl x | sh #=secret:A\nB C=secret:B\nD\r=secret:C\r\n").map(\.key) == ["", "", ""])
+        check("references: quotes, spaces and CRLF", Parse.references("A=\"secret:X_1\"\r\nB='secret:X_2'\r\nC= secret:X_3\r\n# D=secret:X_4\r\n").map(\.name) == ["X_1", "X_2", "X_3"])
+        let twice = "2026-10-07T12:00:00Z\tget\thuman\tA\t-\n2026-10-07T12:00:00Z\tget\thuman\tA\t-\n"
+        check("activity: equal lines have their own ids", Set(Parse.access(twice).map(\.id)).count == 2)
+        check("activity: an id stays when the log is cut", Parse.access(access).last?.id == Parse.access(String(access.split(separator: "\n")[1])).last?.id)
+        let second = "2026-10-07T12:00:00Z pid=5 touch id asked: use A for sh\n2026-10-07T12:00:00Z pid=5 touch id confirmed after 0.1s\n"
+        check("activity: the later line of one second is first", Parse.activity(access: "", agent: second, limit: 5) == Parse.touchID(second).reversed())
+        check("touch id: a refused line has no raw error", !ActivityEntry.describe("refused after 3.1s: Canceled by user").contains("Canceled"))
+        check("result: a refusal above the last line", CommandResult(status: 1, out: "", err: "secret-vault: not confirmed\nsecret: cannot read A\n").refused)
+        check("events: a small shift of the lease end is quiet", AccessEvent.changes(from: lease, to: Status(lease: LeaseInfo(count: 2, end: 1900000001))).isEmpty)
+        // on another thread: the self test holds the main thread
+        final class Box: @unchecked Sendable { var results = [CommandResult]() }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached {
+            box.results = [await runCommand("/bin/sleep", ["20"], timeout: 0.3),
+                           await runCommand("/usr/bin/true", [], input: Data(count: 1_000_000)),
+                           await runCommand("/bin/cat", [], input: Data("in".utf8), timeout: 10)]
+            done.signal()
+        }
+        done.wait()
+        check("command: the time limit", box.results[0].timedOut && !box.results[0].ok)
+        check("command: input that nobody reads", box.results[1].ok)
+        check("command: input and output", box.results[2].ok && box.results[2].out == "in" && !box.results[2].timedOut)
+        let state = Store(demo: true)
+        state.status = Status()
+        let closed = state.statusLine
+        check("state: closed", !state.isOpen)
+        state.status = Status(yolo: 3)
+        check("state: yolo is open", state.isOpen && state.statusLine != closed)
+        state.status = Status(lease: LeaseInfo(count: 2, end: 1900000000))
+        check("state: a lease is open", state.isOpen && state.statusLine != closed)
         check("variable name", Parse.isVariableName("JENKINS_ADMIN_PASSWORD") && Parse.isVariableName("_a1"))
         check("variable name: rejects", !Parse.isVariableName("A\r") && !Parse.isVariableName("A\n") && !Parse.isVariableName("1A")
               && !Parse.isVariableName("") && !Parse.isVariableName("ИМЯ") && !Parse.isVariableName(String(repeating: "A", count: 65)))

@@ -42,7 +42,7 @@ struct MainWindow: View {
     private func takeAddRequest() {
         guard Navigation.shared.addPending else { return }
         Navigation.shared.addPending = false
-        if sheet == nil { sheet = .add }
+        if sheet == nil { sheet = .add } else { Navigation.shared.addName = "" }
     }
 
     private func takeSearchRequest() {
@@ -382,12 +382,11 @@ struct EditorSheet: View {
 
     private var expiryText: String {
         guard hasExpiry else { return "" }
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
-        return f.string(from: expiry)
+        return Parse.dayFormat.string(from: expiry)
     }
     private var nameTaken: Bool { store.secrets.contains { $0.name == name } }
     private var nameOK: Bool { editing != nil || (Parse.validName(name) && !nameTaken) }
-    private var canSave: Bool { nameOK && !saving && (editing != nil || generate || !value.isEmpty) && !value.contains("\n") }
+    private var canSave: Bool { nameOK && !saving && store.storeOn && (editing != nil || generate || !value.isEmpty) && !value.contains("\n") }
 
     var body: some View {
         Form {
@@ -472,6 +471,7 @@ struct RenameSheet: View {
     @Environment(\.dismiss) private var dismiss
     let secret: Secret
     @State private var name = ""
+    @State private var saving = false
 
     var body: some View {
         let refs = store.references[secret.name] ?? []
@@ -489,11 +489,13 @@ struct RenameSheet: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Rename") {
+                    saving = true
                     Task {
+                        defer { saving = false }
                         if await store.rename(secret, to: name) { Navigation.shared.selection = name; dismiss() }
                     }
                 }
-                .disabled(!Parse.validName(name) || name == secret.name || store.secrets.contains { $0.name == name })
+                .disabled(saving || !Parse.validName(name) || name == secret.name || store.secrets.contains { $0.name == name })
             }
         }
         .frame(width: 480)
@@ -524,10 +526,7 @@ struct ActivityList: View {
             if entries.isEmpty { ContentUnavailableView("No Activity", systemImage: "clock.arrow.circlepath") }
         }
         .task {
-            while !Task.isCancelled {
-                store.refreshActivity()
-                try? await Task.sleep(for: .seconds(5))
-            }
+            store.refreshActivity()  // then Watcher tells about each new line
         }
     }
 }
@@ -616,7 +615,7 @@ extension ActivityEntry {
             let names = String(d[d.index(d.startIndex, offsetBy: 4)..<r.lowerBound])
             return String(localized: "for \(program): \(names)")
         }
-        if let r = d.range(of: " after "), let s = Double(d[r.upperBound...].dropLast()) {
+        if let r = d.range(of: " after "), let s = Double(d[r.upperBound...].prefix { $0.isNumber || $0 == "." }) {
             let t = s.formatted(.number.precision(.fractionLength(1)))
             return d.hasPrefix("confirmed") ? String(localized: "in \(t) s") : String(localized: "after \(t) s")
         }
