@@ -466,7 +466,7 @@ else
   perl -e 'print "x" x 1000001' >> "$H5/agent.log"
   h5 lock 2>/dev/null; h5 get H_TWO >/dev/null
   check "052: the agent log has a limit" test "$(stat -f %z "$H5/agent.log")" -lt 10000
-  if [ "$(h5 touchid status 2>/dev/null | grep -c 'post-quantum')" -gt 0 ]; then
+  if [ "$("$TV" pq-status 2>/dev/null)" != unsupported ]; then  # macOS 15 has no ML-KEM
     SECRET_TEST_STATE="$H5" SECRET_TEST_STORE=p052 SECRET_TEST_NO_PQ=1 "$TV" write <<< "$(printf '505f41 7631 - -')"
     SECRET_TEST_STATE="$H5" SECRET_TEST_STORE=p052 SECRET_TEST_NO_PQ=1 "$TV" write <<< "$(printf '505f42 7632 - -')"
     check "052: pq leaves no copy with the old keys" bash -c '[ -e "$1.prev" ] && SECRET_TEST_STATE="${1%/*}" SECRET_TEST_STORE=p052 SECRET_NO_DIALOG= "$2" pq >/dev/null && [ ! -e "$1.prev" ]' _ "$H5/vault-p052" "$TV"
