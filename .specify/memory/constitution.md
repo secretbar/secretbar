@@ -1,5 +1,13 @@
 <!--
 Sync Impact Report
+- Version: 3.2.0 → 3.3.0 (MINOR: principles I and II, `secret safari`)
+- Added: `secret safari fill` puts a value into a field of a page in Safari. `secret safari fetch`
+  sends a request with the session of the person. Both use the Safari setting "Allow JavaScript
+  from Apple Events". The person turns it on and confirms each run in a window. YOLO removes the
+  window, as for `secret gh`.
+- Reason: the owner asked for it (2026-12-29). Spec: `specs/050-safari-js/spec.md`.
+
+Previous report:
 - Version: 3.1.0 → 3.2.0 (MINOR: principles I-III, `secret passwords`)
 - Added: `secret passwords` writes a secret to the Passwords app of macOS (iCloud Keychain) and
   compares the two. macOS gives no API for this to an app without Apple entitlements. The command
@@ -174,7 +182,9 @@ tests and documents contain the names of secrets, not values. A new command that
 a deviation. Record it in the `plan.md` of the feature. `secret gh` gives the value only to the
 stdin of `gh secret set`. `secret passwords` gives the value only to the stdin of its helper. The
 helper gives it over a pipe to the browser it started, and the extension sends it encrypted to
-the Passwords helper of macOS. The value goes to no file and no browser storage.
+the Passwords helper of macOS. The value goes to no file and no browser storage. `secret safari
+fill` gives the value only to the stdin of `osascript`, which puts it into a field of the page that
+the person confirmed. The code in the page checks the site before it uses the value.
 
 ### II. The person confirms input and access
 The person types a new value in a hidden field (terminal or macOS window), not in the agent's
@@ -189,6 +199,10 @@ fails.
 `secret passwords` needs the pairing code that macOS shows for each run. The person types it in a
 window of the command. The window shows the names of the secrets. Cancel stops the command before
 a value goes out. There is no stored session, so YOLO does not remove this window.
+
+The person confirms each `secret safari fill` and each `secret safari fetch` in a window. The window
+shows the site and the secret, or the site and the request. No command runs JavaScript that the
+agent wrote.
 
 In the Secure Enclave store, a public key from the Secure Enclave encrypts each value. Its private
 key works only after `.userPresence`: Touch ID, Apple Watch or the Mac password. A write needs no
@@ -215,7 +229,7 @@ YOLO mode is the explicit choice of the owner to remove the confirmations. It is
 Only the owner turns it on with `secret yolo on` and one new Touch ID; grace does not replace it,
 and the agent must not run it. In YOLO, the agent keeps all values in memory. Reads need no
 Touch ID, with no term, also with a locked screen and after a sleep. `secret gh` sends without
-its window. Steps where a person types a value or a backup password stay. Principle I stays:
+its window, and `secret safari` works without its window. Steps where a person types a value or a backup password stay. Principle I stays:
 the mask and the hook work as before. These events end YOLO: `secret yolo off` (no Touch ID),
 `secret lock`, a change of the policy, a restart, a logout. YOLO works only in the Secure
 Enclave store.
@@ -303,4 +317,4 @@ The constitution is above verbal agreements. Record a deviation in the `plan.md`
 the section "Complexity Tracking", with the reason. A change of the constitution is a separate
 commit with a new version.
 
-**Version**: 3.2.0 | **Ratified**: 2026-10-02 | **Last Amended**: 2026-12-10
+**Version**: 3.3.0 | **Ratified**: 2026-10-02 | **Last Amended**: 2026-12-29
