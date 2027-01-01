@@ -421,6 +421,20 @@ EOF
   sf_no "050: fill: a checkbox is not a field" "no visible field" ',"fields":[{"id":"c","type":"checkbox"}]' safari fill SF_PW --site shop.test --field '#c'
   sf_no "050: fill: the setting is off" "JavaScript from Apple Events is off" ',"off":1' safari fill SF_PW --site shop.test
   sf_no "050: fill: macOS refuses the automation" "Privacy & Security > Automation" ',"denied":1' safari fill SF_PW --site shop.test
+  sf_no "056: fill: an unknown option" "unknown option --nope" '' safari fill --nope SF_PW --site shop.test
+  # answers of osascript that the fake Safari does not give
+  sf_says() {
+    local name="$1" out
+    printf '#!/bin/bash\ncat >/dev/null\nprintf "%%s" %q\n[ %q != fail ]\n' "$2" "$2" > "$SF/osa-err"; chmod +x "$SF/osa-err"
+    if out="$(SECRET_SAFARI_OSA="$SF/osa-err" SECRET_CONFIRM=yes "$SECRET" safari fill SF_PW --site shop.test 2>&1)"; then bad "$name"; return; fi
+    if [[ "$out" == *"$3"* && "$out" != *8841* ]]; then ok "$name"; else bad "$name"; fi
+  }
+  sf_says "056: fill: osascript fails" fail "osascript failed"
+  sf_says "056: fill: Safari gives no JSON" "no json" "no answer from the page"
+  sf_says "056: fill: Safari is late" '{"e":"apple","n":-1712}' "no answer from Safari in time"
+  sf_says "056: fill: another error of Safari" '{"e":"apple","n":5}' "did not run the script (error 5)"
+  sf_says "056: fill: the field refuses the value" '{"e":"refused"}' "did not take the value"
+  n0=$(wc -l < "$SECRET_LOG")
   sf_no "050: fill: SITE is a host" "SITE is a host" '' safari fill SF_PW --site https://shop.test/
   sf_no "050: fill: an unknown secret" "not found: SF_NOPE" '' safari fill SF_NOPE --site shop.test
   sf ',"moved":1' safari fill SF_PW --site shop.test; rc=$?

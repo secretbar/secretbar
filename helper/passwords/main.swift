@@ -111,6 +111,11 @@ func findBrowser() throws -> Browser {
         if list.isEmpty { throw Failure(3, "SECRET_PASSWORDS_BROWSER=\(want) is not an accepted browser") }
     }
     #if SECRET_TEST
+    // 056: a script in place of the browser, no signature check. Not in a release build.
+    if let exe = env["SECRET_PASSWORDS_TEST_BROWSER"] {
+        let url = URL(fileURLWithPath: exe)
+        return Browser(id: "test", app: url, executable: url)
+    }
     if let app = env["SECRET_PASSWORDS_TEST_APP"] {
         let url = URL(fileURLWithPath: app)
         for b in list where signedAs(url, id: b.id, team: b.team) {
