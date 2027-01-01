@@ -6,8 +6,19 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  # No tag, no release and no change of the tap without green tests on this commit.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   release-please:
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -16,12 +27,28 @@ jobs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.version }}
+      pr: ${{ steps.rp.outputs.pr }}
     steps:
       - id: rp
         uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # GitHub starts no workflow for a pull request that GITHUB_TOKEN made or changed. A manual start is
+  # allowed, and its checks count for the commit of the release pull request.
+  test-release-pr:
+    needs: release-please
+    if: needs.release-please.outputs.pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ needs.release-please.outputs.pr }}
+      REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run ci.yml -R "$REPO" --ref "$(jq -r .headBranchName <<< "$PR")"
 
   # Provenance for the tag tarball that the Homebrew formula downloads:
   #   gh attestation verify secret-X.Y.Z.tar.gz -R secretbar/secretbar
@@ -33,20 +60,25 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      sha256: ${{ steps.tarball.outputs.sha256 }}
     env:
       TAG: ${{ needs.release-please.outputs.tag }}
       VERSION: ${{ needs.release-please.outputs.version }}
       REPO: ${{ github.repository }}
     steps:
       - name: Download the tag tarball
-        run: curl -fsSL --retry 5 -o "secret-$VERSION.tar.gz" "https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz"
+        id: tarball
+        run: |
+          curl -fsSL --retry 5 -o "secret-$VERSION.tar.gz" "https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz"
+          echo "sha256=$(sha256sum "secret-$VERSION.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: secret-${{ needs.release-please.outputs.version }}.tar.gz
 
   # A tag made with GITHUB_TOKEN starts no other workflow, so the formula is updated here.
   formula:
-    needs: release-please
+    needs: [release-please, attest]
     if: needs.release-please.outputs.created == 'true'
     runs-on: ubuntu-latest
     permissions: {}
@@ -55,21 +87,27 @@ jobs:
       TAG: ${{ needs.release-please.outputs.tag }}
       VERSION: ${{ needs.release-please.outputs.version }}
       REPO: ${{ github.repository }}
+      SHA256: ${{ needs.attest.outputs.sha256 }}
+      # from https://api.github.com/meta
+      HOST_KEY: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
     steps:
       - name: No key
         if: env.DEPLOY_KEY == ''
-        run: echo "::warning::HOMEBREW_TAP_DEPLOY_KEY is not set. Update url and sha256 in the tap by hand."
+        run: |
+          echo "::error::HOMEBREW_TAP_DEPLOY_KEY is not set. Update url and sha256 in the tap by hand."
+          exit 1
 
       - name: Update the tap
-        if: env.DEPLOY_KEY != ''
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s' "$DEPLOY_KEY" | base64 -d > ~/.ssh/tap && chmod 600 ~/.ssh/tap
-          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          echo "$HOST_KEY" > ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap -o IdentitiesOnly=yes"
           url="https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz"
+          # the formula gets the hash that the attestation covers
           sha="$(curl -fsSL --retry 5 "$url" | sha256sum | cut -d' ' -f1)"
+          [ "$sha" = "$SHA256" ] || { echo "::error::the tarball changed after the attestation"; exit 1; }
           git clone --depth 1 git@github.com:secretbar/homebrew-tap.git tap
           cd tap
           sed -i -E "s|^  url \".*\"$|  url \"$url\"|; s|^  sha256 \".*\"$|  sha256 \"$sha\"|" Formula/secretbar.rb

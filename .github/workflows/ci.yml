@@ -1,18 +1,42 @@
 name: CI
 
+# A push to main runs these jobs from release.yml: a release waits for them.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck -S warning bin/secret install.sh hooks/install-claude.sh \
+            helper/*/build.sh app/build.sh app/extension/build.sh tests/run.sh tests/lib.sh
+          # the test files build commands for bash -c: these codes are their normal form
+          shellcheck -x -S warning -e SC1007,SC2034,SC2089,SC2090,SC2154,SC2209 tests/parts/*.sh
+
+      - name: actionlint
+        run: pipx run --spec actionlint-py==1.7.12.24 actionlint
+
+      - name: zizmor
+        run: pipx run zizmor==1.31.1 --offline --min-severity medium .github/workflows
+
   test:
     name: tests on ${{ matrix.os }}
     strategy:
@@ -31,25 +55,19 @@ jobs:
 
       - name: Syntax
         run: |
-          for f in bin/secret install.sh hooks/install-claude.sh helper/store/build.sh app/build.sh tests/run.sh; do
+          for f in bin/secret install.sh hooks/install-claude.sh helper/*/build.sh app/build.sh app/extension/build.sh tests/*.sh tests/parts/*.sh; do
             bash -n "$f"
           done
           perl -c hooks/claude-pretooluse.sh
           zsh -n completions/_secret
-
-      - name: shellcheck
-        run: |
-          command -v shellcheck >/dev/null || brew install shellcheck
-          shellcheck -S warning bin/secret install.sh hooks/install-claude.sh \
-            helper/*/build.sh app/build.sh app/extension/build.sh
 
       - name: Toolchain
         run: |
           xcodebuild -version
           swiftc --version
 
-      - name: SecretBar
-        run: app/build.sh build
-
       - name: tests/run.sh
         run: tests/run.sh
+
+      - name: Safari extension
+        run: app/extension/build.sh "$RUNNER_TEMP/ext"

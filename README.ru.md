@@ -9,7 +9,7 @@
 ![macOS](https://img.shields.io/badge/macOS-only-000000?logo=apple&logoColor=white)
 ![bash 3.2](https://img.shields.io/badge/bash-3.2-4EAA25?logo=gnubash&logoColor=white)
 ![deps](https://img.shields.io/badge/dependencies-none-blue)
-[![CI](https://github.com/secretbar/secretbar/actions/workflows/ci.yml/badge.svg)](https://github.com/secretbar/secretbar/actions/workflows/ci.yml)
+[![CI](https://github.com/secretbar/secretbar/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/secretbar/secretbar/actions/workflows/release.yml)
 ![Touch ID](https://img.shields.io/badge/Touch%20ID-optional-lightgrey)
 
 [Быстрый старт](#быстрый-старт) ·
