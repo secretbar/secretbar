@@ -27,7 +27,7 @@ jobs:
         run: |
           shellcheck --version
           shellcheck -S warning bin/secret install.sh hooks/install-claude.sh \
-            helper/*/build.sh app/build.sh app/extension/build.sh tests/run.sh tests/lib.sh
+            helper/*/build.sh app/build.sh app/extension/build.sh tests/run.sh tests/lib.sh tests/coverage.sh
           # the test files build commands for bash -c: these codes are their normal form
           shellcheck -x -S warning -e SC1007,SC2034,SC2088,SC2089,SC2090,SC2154,SC2209 tests/parts/*.sh
 
@@ -71,3 +71,27 @@ jobs:
 
       - name: Safari extension
         run: app/extension/build.sh "$RUNNER_TEMP/ext"
+
+  coverage:
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # the system has bash 3.2, which cannot write a trace to its own descriptor
+      - name: bash 5 and shfmt
+        run: brew install --quiet bash shfmt
+
+      - name: tests/coverage.sh
+        run: |
+          rc=0
+          COV_BASH="$(brew --prefix)/bin/bash" COV_SHFMT="$(brew --prefix)/bin/shfmt" \
+            tests/coverage.sh "$RUNNER_TEMP/coverage" || rc=$?
+          for f in report.md missing.txt; do
+            [ ! -f "$RUNNER_TEMP/coverage/$f" ] || { cat "$RUNNER_TEMP/coverage/$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$rc"
