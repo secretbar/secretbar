@@ -295,8 +295,8 @@ secret cookie pull shop.example --all --tab --as SHOP_JAR              # ещё 
 | `secret init` | создать keychain, задать пароль, добавить в Keychain Access |
 | `secret unlock`, `secret lock` | разблокировать, заблокировать |
 | `secret ask NAME [TEXT]` | окно macOS со скрытым вводом, значение сохраняется под NAME |
-| `secret set [-c COMMENT] [-x YYYY-MM-DD] NAME [VALUE]` | сохранить из stdin, из терминала (скрытый ввод) или из VALUE |
-| `secret gen [-l LEN] [-s alnum\|symbols\|hex] [-c COMMENT] [-f] NAME` | случайное значение, LEN 8–256 (по умолчанию 32); значение не печатается |
+| `secret set [--new] [-c COMMENT] [-x YYYY-MM-DD] NAME [VALUE]` | сохранить из stdin, из терминала (скрытый ввод) или из VALUE; с `--new` существующее имя вызывает отказ |
+| `secret gen [-l LEN] [-s alnum\|symbols\|hex] [-c COMMENT] [-x YYYY-MM-DD] [-f] NAME` | случайное значение, LEN 8–256 (по умолчанию 32); значение не печатается |
 | `secret note NAME [COMMENT]` | задать или показать комментарий |
 | `secret expire NAME YYYY-MM-DD\|none` | задать или убрать срок жизни |
 | `secret ls [-l]` | имена; `-l` — со сроком и комментарием |

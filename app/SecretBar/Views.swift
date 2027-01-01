@@ -185,7 +185,9 @@ struct SecretPicker: View {
         let r = results
         guard !r.isEmpty else { return }
         let i = r.firstIndex { $0.name == selection } ?? (step > 0 ? -1 : r.count)
-        selection = r[min(max(i + step, 0), r.count - 1)].name
+        let name = r[min(max(i + step, 0), r.count - 1)].name
+        selection = name
+        AccessibilityNotification.Announcement(name).post()  // the focus stays in the search field
     }
 
     private func submit(_ value: Bool) {
@@ -223,7 +225,7 @@ struct YoloRow: View {
                     Group {
                         if let n = count {
                             Text("YOLO on: \(n) secrets, no Touch ID for agents").foregroundStyle(.red)
-                        } else {
+                        } else if store.problem == nil {
                             Text("Off: each read asks for Touch ID").foregroundStyle(.secondary)
                         }
                     }
@@ -236,7 +238,7 @@ struct YoloRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch).controlSize(.small)
-        .disabled(store.busy != nil || !store.storeOn)
+        .disabled(store.busy != nil || store.problem != nil)
         .help("One Touch ID, then agents read every secret with no question until YOLO is off")
     }
 }

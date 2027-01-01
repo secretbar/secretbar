@@ -45,7 +45,8 @@ struct SecretQuery: EntityStringQuery {
     }
 
     func entities(matching string: String) async throws -> [SecretEntity] {
-        await MainActor.run { () -> [Secret] in Store.shared.filter(string) }.map(SecretEntity.init)
+        _ = await all()
+        return await MainActor.run { () -> [Secret] in Store.shared.filter(string) }.map(SecretEntity.init)
     }
 
     func suggestedEntities() async throws -> [SecretEntity] {

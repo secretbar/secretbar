@@ -8,12 +8,21 @@ struct DialogRequest: Equatable {
     let text: String
     let input: Bool
     var code = false
+    var button = String(localized: "Send")
+
+    // Text of the caller, often an agent: one line, no control or bidi characters, 400 at most.
+    static func plain(_ s: String) -> String {
+        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
+        var t = ""
+        for u in s.unicodeScalars { t.unicodeScalars.append(hidden.contains(u.properties.generalCategory) ? " " : u) }
+        return t.count > 400 ? t.prefix(400) + "…" : t
+    }
 
     static func parse(_ args: [String]) -> DialogRequest? {
         func at(_ i: Int) -> String { i < args.count ? args[i] : "" }
         switch at(0) {
         case "ask" where Parse.validName(at(1)):
-            return DialogRequest(title: String(localized: "Enter the value for \(at(1))"), text: at(2), input: true)
+            return DialogRequest(title: String(localized: "Enter the value for \(at(1))"), text: at(2).isEmpty ? "" : String(localized: "Text from the command: \(plain(at(2)))"), input: true)
         case "password":
             switch at(1) {
             case "unlock": return DialogRequest(title: String(localized: "Password for keychain \(at(2))"), text: "", input: true)
@@ -26,11 +35,12 @@ struct DialogRequest: Equatable {
         case "github" where Parse.validName(at(1)) && Parse.isVariableName(at(2)):
             let name = String(localized: "Name in GitHub: \(at(2))")
             return DialogRequest(title: String(localized: "Send the value of \(at(1)) to GitHub?"),
-                                 text: at(3).isEmpty ? name : name + "\n" + at(3), input: false)
+                                 text: at(3).isEmpty ? name : name + "\n" + String(localized: "Flags for gh: \(plain(at(3)))"), input: false)
         case "safari-fill" where Parse.validName(at(1)) && !at(2).isEmpty:
-            return DialogRequest(title: String(localized: "Put the value of \(at(1)) into the page \(at(2))?"), text: at(3), input: false)
+            return DialogRequest(title: String(localized: "Put the value of \(at(1)) into the page \(plain(at(2)))?"),
+                                 text: String(localized: "Field: \(plain(at(3)))"), input: false, button: String(localized: "Fill"))
         case "safari-fetch" where !at(1).isEmpty && !at(2).isEmpty:
-            return DialogRequest(title: String(localized: "Send a request to \(at(1)) from your Safari session?"), text: at(2), input: false)
+            return DialogRequest(title: String(localized: "Send a request to \(plain(at(1))) from your Safari session?"), text: plain(at(2)), input: false)
         case "passwords" where args.count > 2 && args.dropFirst(2).allSatisfy(Parse.validName):
             let names = args.dropFirst(2).joined(separator: ", ")
             let what: String
@@ -67,6 +77,13 @@ final class CodeField: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+
+    // Voice Control and other tools type through the accessibility value.
+    override func setAccessibilityValue(_ value: Any?) {
+        if let s = value as? String, s != digits { digits = String(s.filter { $0.isASCII && $0.isNumber }.prefix(Self.length)); return }
+        super.setAccessibilityValue(value)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
 
     func add(_ s: String) {
         let d = s.filter { $0.isASCII && $0.isNumber }
@@ -126,8 +143,9 @@ enum Dialog {
             text += (text.isEmpty ? "" : "\n\n") + String(localized: "An agent asked for this.")
         }
         alert.informativeText = text
-        let accept = alert.addButton(withTitle: request.input ? String(localized: "OK") : String(localized: "Send"))
-        alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1b}"
+        let accept = alert.addButton(withTitle: request.input ? String(localized: "OK") : request.button)
+        let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
+        cancel.keyEquivalent = "\u{1b}"
         var field: NSSecureTextField?
         var codeField: CodeField?
         if request.code {
@@ -155,7 +173,7 @@ enum Dialog {
         // Return accepts a typed value, but it does not send one
         accept.keyEquivalent = request.input ? "\r" : ""
         alert.layout()
-        alert.window.initialFirstResponder = codeField ?? field
+        alert.window.initialFirstResponder = codeField ?? field ?? cancel  // Space must not send
         // The panel takes the keys also when the system keeps the terminal active, so a password
         // does not go into the terminal.
         (alert.window as? NSPanel)?.styleMask.insert(.nonactivatingPanel)

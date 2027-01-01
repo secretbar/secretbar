@@ -322,6 +322,18 @@ else
   unset SECRET_BRIDGE_STATE SECRET_BRIDGE_PORT SECRET_BRIDGE_BIN
 fi
 
+# --- 054: a new secret does not replace an old one; the flags of gh cannot hide the target
+printf '%s' first-value | s set --new -c 'shop: note' W_NEW 2>/dev/null
+out="$(printf '%s' second-value | s set --new W_NEW 2>&1)"; rc=$?
+check "054: set --new refuses an existing name and keeps the value" bash -c '[ "$1" -ne 0 ] && [[ "$2" == *"exists: W_NEW"* ]] && [ "$3" = first-value ]' _ "$rc" "$out" "$(s get W_NEW)"
+s gen -c 'shop: key' -x 2030-01-31 W_GEN 2>/dev/null
+check "054: gen -x stores the comment and the date" bash -c 'grep -q "^W_GEN .*2030-01-31.*shop: key" <<< "$1"' _ "$(s ls -l)"
+s gen -x 2030-02-31 W_BAD 2>/dev/null; rc=$?
+check "054: gen refuses a bad date and stores nothing" bash -c '[ "$1" -ne 0 ] && [ "$2" -ne 0 ]' _ "$rc" "$(s has W_BAD 2>/dev/null; echo $?)"
+rm -f "$TMP/gh-in"
+SECRET_GH="$TMP/gh" SECRET_CONFIRM=yes s gh W_NEW -R $'shop/web\n\n-R shop/other' 2>/dev/null; rc=$?
+check "054: gh refuses a line break in a flag" bash -c '[ "$1" -ne 0 ] && [ ! -e "$2" ]' _ "$rc" "$TMP/gh-in"
+
 # --- 044: system controls and text styles only; Observation in place of ObservableObject
 no_src() { ! grep -nE "$1" "$ROOT"/app/SecretBar/*.swift; }
 check "044: no fixed font sizes" no_src '\.system\(size:'
