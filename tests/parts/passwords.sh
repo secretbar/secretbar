@@ -16,6 +16,7 @@ VH="$(printf '%s' "$V" | xxd -p | tr -d '\n')"
 # does not follow TMPDIR in each case, so the profile folder comes from the arguments of the browser.
 ph() { : > "$FB_DIR/calls"; rc=0; printf '%b' "$2" | "$PH" "$1" --extension "$ROOT/helper/passwords/extension" --code-command "${3:-$TMP/code}" --code-arg x > "$TMP/out" 2> "$TMP/err" || rc=$?; }
 got() { [ "$rc" = "$1" ] && [ "$(cat "$TMP/out")" = "$(printf '%b' "$2")" ]; }
+bad() { fail=$((fail + 1)); echo "FAIL  $1 (exit $rc: $(head -2 "$TMP/err" | tr '\n' ' '))"; }
 # the browser is stopped and its folder is deleted
 clean() {
   local d; d="$(sed -n 's/^--user-data-dir=//p' "$FB_DIR/argv")"
@@ -26,7 +27,7 @@ A="S_A\tshop.test\tann\t$VH\n"
 ph push "$A"
 check "056: push: a new item" got 0 'S_A\tcreated'
 export V
-check "056: push: the exact value arrives" perl -MJSON::PP -MEncode -0777 -ne 'exit !(decode_json($_)->{"shop.test ann"} eq decode("UTF-8", $ENV{V}))' "$FB_DIR/db.json"
+check "056: push: the exact value arrives" perl -MJSON::PP -MEncode -0777 -e 'open my $f, "<", $ARGV[0] or exit 1; exit !(decode_json(<$f>)->{"shop.test ann"} eq decode("UTF-8", $ENV{V}))' "$FB_DIR/db.json"
 check "056: push: no value in the arguments of the browser" bash -c 'grep -q -- --headless "$1" && ! grep -qF -e "99\$x" -e "$2" "$1"' _ "$FB_DIR/argv" "$VH"
 check "056: push: the code window gets the names, no value" test "$(cat "$TMP/code-args")" = "x push S_A"
 check "056: push: the profile permits only our extension" grep -q 'chrome-extension:.*pejdijmoenmkgeppbflobdenhhabjlaj' "$FB_DIR/host.json"

@@ -35,6 +35,12 @@ init; rc=$?
 check "056: init: a second run changes nothing" bash -c '[ "$1" = 0 ] && grep -q "^ready: " "$2" && [ ! -e "$3" ]' _ $rc "$TMP/tty" "$TMP/list-set"
 
 export SECRET_KEYCHAIN="$KN"
+# Without the helper, security asks for a locked keychain in a window of macOS and waits for it.
+if ! swiftc -swift-version 5 -D SECRET_TEST "$ROOT/helper/secret-auth.swift" -o "$TMP/auth" 2>/dev/null; then
+  echo "skip  056: unlock: no swiftc"
+  finish; exit
+fi
+export SECRET_AUTH_HELPER="$TMP/auth"
 printf '%s' kn-value | s set KN_A 2>/dev/null
 s lock 2>/dev/null
 check "056: a locked keychain and nobody to ask: no value" bash -c '! "$1" get KN_A </dev/null' _ "$SECRET"

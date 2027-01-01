@@ -136,6 +136,10 @@ func findBrowser() throws -> Browser {
 }
 
 func hostPath() throws -> String {
+    #if SECRET_TEST
+    // not each system of the CI has the helper of macOS
+    if let exe = ProcessInfo.processInfo.environment["SECRET_PASSWORDS_TEST_BROWSER"] { return exe }
+    #endif
     var path = defaultHost
     let sys = "/Library/Google/Chrome/NativeMessagingHosts/\(hostName).json"
     if let d = FileManager.default.contents(atPath: sys),
