@@ -7,6 +7,7 @@ import Security
 
 let account = "secret-cli"
 let policyName = "__secret-cli.policy"
+let maxGrace = 3600
 
 func fail(_ message: String, _ code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data(("secret-auth: " + message + "\n").utf8))
@@ -163,12 +164,22 @@ func parsePolicy(_ data: Data) -> Policy? {
         if kv[0] == "key" {
             var bytes = [UInt8]()
             var s = Substring(kv[1])
-            while s.count >= 2 { if let b = UInt8(s.prefix(2), radix: 16) { bytes.append(b) }; s = s.dropFirst(2) }
+            while s.count >= 2 {
+                guard s.prefix(2).allSatisfy({ $0.isASCII && $0.isHexDigit }), let b = UInt8(s.prefix(2), radix: 16) else { return nil }
+                bytes.append(b)
+                s = s.dropFirst(2)
+            }
             key = Data(bytes)
         }
     }
-    guard let g = grace, let k = key, k.count == 32 else { return nil }
-    return Policy(grace: g, key: k)
+    guard let g = grace, g >= 0, let k = key, k.count == 32 else { return nil }
+    return Policy(grace: min(g, maxGrace), key: k)
+}
+
+func newPolicyKey() -> Data {
+    var key = Data(count: 32)
+    guard key.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else { fail("no random bytes") }
+    return key
 }
 
 func encodePolicy(_ p: Policy) -> Data { Data("v1 grace=\(p.grace) key=\(hex(p.key))".utf8) }
@@ -234,6 +245,12 @@ func options(_ args: ArraySlice<String>) -> (comment: String, expiry: String) {
     return (comment, expiry)
 }
 
+// The policy has its own commands, and they ask for Touch ID. Without this check, `write` of a policy
+// with a known key would turn Touch ID off with no question (052).
+func checkUserName(_ name: String) {
+    guard !name.hasPrefix("__secret-cli.") else { fail("reserved name: \(name)", 2) }
+}
+
 // MARK: main
 
 SecKeychainSetUserInteractionAllowed(false)
@@ -255,7 +272,7 @@ case "read":
     let kc = openKeychain(args[2])
     var values = [Data]()
     for name in args[4...] {
-        guard !name.hasPrefix("__secret-cli.") else { fail("reserved name: \(name)", 2) }
+        checkUserName(name)
         switch readItem(kc, name) {
         case .value(let v): values.append(v)
         case .missing: fail("not found: \(name)", 3)
@@ -280,6 +297,7 @@ case "owner":
 
 case "write":
     guard args.count >= 4 else { usage() }
+    checkUserName(args[3])
     let o = options(args[4...])
     let value = readValue(FileHandle.standardInput.readDataToEndOfFile())
     guard !value.isEmpty else { fail("empty value", 2) }
@@ -287,12 +305,14 @@ case "write":
 
 case "attrs":
     guard args.count >= 4 else { usage() }
+    checkUserName(args[3])
     let o = options(args[4...])
     guard let item = findItem(openKeychain(args[2]), args[3]) else { fail("not found: \(args[3])", 3) }
     guard setAttributes(item, attrList(comment: o.comment, expiry: o.expiry)) == errSecSuccess else { fail("cannot set attributes") }
 
 case "delete":
     guard args.count >= 4 else { usage() }
+    checkUserName(args[3])
     guard let item = findItem(openKeychain(args[2]), args[3]) else { fail("not found: \(args[3])", 3) }
     guard SecKeychainItemDelete(item) == errSecSuccess else { fail("cannot delete \(args[3])") }
 
@@ -304,20 +324,21 @@ case "policy":
     case "init":
         let grace = args.count > 4 ? (Int(args[4]) ?? 300) : 300
         authorize(kc, kcPath, "turn on Touch ID for secret", fresh: true)
-        var key = Data(count: 32)
-        guard key.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else { fail("no random bytes") }
-        let p = Policy(grace: grace, key: key)
+        guard (0...maxGrace).contains(grace) else { fail("grace must be 0..\(maxGrace)", 64) }
+        let p = Policy(grace: grace, key: newPolicyKey())
         writeItem(kc, policyName, encodePolicy(p), comment: "secret-cli: Touch ID policy", expiry: "")
         writeStamp(p, kcPath)
     case "grace":
         guard args.count > 4, let grace = Int(args[4]), grace >= 0 else { usage() }
+        guard grace <= maxGrace else { fail("grace must be 0..\(maxGrace)", 64) }
         authorize(kc, kcPath, "change the Touch ID time for secret", fresh: true)
-        let key = loadPolicy(kc)?.key ?? {
-            var k = Data(count: 32); _ = k.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }; return k }()
+        let key = loadPolicy(kc)?.key ?? newPolicyKey()
         writeItem(kc, policyName, encodePolicy(Policy(grace: grace, key: key)), comment: "secret-cli: Touch ID policy", expiry: "")
     case "remove":
         authorize(kc, kcPath, "turn off Touch ID for secret", fresh: true)
-        if let item = findItem(kc, policyName) { SecKeychainItemDelete(item) }
+        if let item = findItem(kc, policyName) {
+            guard SecKeychainItemDelete(item) == errSecSuccess else { fail("cannot delete the Touch ID policy") }
+        }
         try? FileManager.default.removeItem(atPath: stampPath())
     case "show":
         if findItem(kc, policyName) == nil { print("none") }
