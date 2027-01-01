@@ -136,10 +136,6 @@ func findBrowser() throws -> Browser {
 }
 
 func hostPath() throws -> String {
-    #if SECRET_TEST
-    // not each system of the CI has the helper of macOS
-    if let exe = ProcessInfo.processInfo.environment["SECRET_PASSWORDS_TEST_BROWSER"] { return exe }
-    #endif
     var path = defaultHost
     let sys = "/Library/Google/Chrome/NativeMessagingHosts/\(hostName).json"
     if let d = FileManager.default.contents(atPath: sys),
@@ -172,8 +168,10 @@ func cleanup() {
 
 func makeProfile(extensionDir: String, host: String) throws -> (profile: String, ext: String) {
     var template = Array((NSTemporaryDirectory() + "secret-passwords.XXXXXX").utf8CString)
-    guard let p = mkdtemp(&template) else { throw Failure(1, "cannot make a temporary directory") }
-    let dir = String(cString: p)
+    // 056: the pointer of mkdtemp is valid only inside the call. Read after it, the Swift of
+    // macOS 15 gave an empty path.
+    let made = template.withUnsafeMutableBufferPointer { b in mkdtemp(b.baseAddress!).map { String(cString: $0) } }
+    guard let dir = made, !dir.isEmpty else { throw Failure(1, "cannot make a temporary directory") }
     workDir = dir
     let fm = FileManager.default
     let ext = dir + "/extension", profile = dir + "/profile"
