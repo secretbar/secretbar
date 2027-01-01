@@ -27,6 +27,10 @@ struct DialogRequest: Equatable {
             let name = String(localized: "Name in GitHub: \(at(2))")
             return DialogRequest(title: String(localized: "Send the value of \(at(1)) to GitHub?"),
                                  text: at(3).isEmpty ? name : name + "\n" + at(3), input: false)
+        case "safari-fill" where Parse.validName(at(1)) && !at(2).isEmpty:
+            return DialogRequest(title: String(localized: "Put the value of \(at(1)) into the page \(at(2))?"), text: at(3), input: false)
+        case "safari-fetch" where !at(1).isEmpty && !at(2).isEmpty:
+            return DialogRequest(title: String(localized: "Send a request to \(at(1)) from your Safari session?"), text: at(2), input: false)
         case "passwords" where args.count > 2 && args.dropFirst(2).allSatisfy(Parse.validName):
             let names = args.dropFirst(2).joined(separator: ", ")
             let what: String

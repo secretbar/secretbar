@@ -861,6 +861,8 @@ else
   check "041: rm takes the name out of yolo memory" bash -c "$SV; [ \"\$(sv yolo status)\" = 'yolo: on (3 secrets)' ]"
   rm -f "$TMP/gh-in"
   check "041: gh sends with no dialog" bash -c "$SV; SECRET_GH='$TMP/gh' SECRET_CONFIRM=no sv gh V_C -R o/r 2>&1 | grep -q '^yolo: no dialog for V_C' && [ \"\$(cat '$TMP/gh-in')\" = third-value ]"
+  printf '#!/bin/bash\ncat >/dev/null\necho "{\\"s\\":200,\\"b\\":\\"yolo-body\\"}"\n' > "$TMP/osa-yolo"; chmod +x "$TMP/osa-yolo"
+  check "050: YOLO: safari fetch needs no dialog" bash -c "$SV; [ \"\$(SECRET_SAFARI_OSA='$TMP/osa-yolo' SECRET_CONFIRM=no sv safari fetch --site shop.test /api 2>'$TMP/yolo-err')\" = yolo-body ] && grep -q '^yolo: no dialog for GET shop.test' '$TMP/yolo-err'"
   check "041: the log marks yolo reads and has yolo-on" bash -c "awk -F'\t' '\$2 == \"run\" && \$5 ~ /yolo/ { r = 1 } \$2 == \"yolo-on\" { o = 1 } END { exit !(r && o) }' '$SECRET_LOG'"
   check "041: the log has no values" bash -c "! grep -q -e second-value -e third-value -e yolo-new '$SECRET_LOG'"
   check "041: yolo on with a locked screen is refused" bash -c "$SV; out=\$(sv yolo on 2>&1); [ \$? -eq 6 ] && [[ \$out == *'the screen is locked'* ]] && [ \$(wc -l < '$SECRET_TEST_AUTH_LOG') -eq $n ]"
@@ -1278,6 +1280,161 @@ EOF
   for c in 'orca exec --page p --command "cookies set --curl /tmp/f.json"' 'orca exec --command "cookies clear"' \
            'orca goto --url https://shop.test/' 'secret cookie orca SHOP_COOKIES --ua keep'; do
     check "047: hook passes: $c" hook "$c"
+  done
+}
+
+# --- 050: secret safari and cookie pull --tab. The stub puts a fake Safari and a fake page before the
+# real script, so the real code runs and no Apple event goes out.
+{
+  SF="$TMP/safari050"; mkdir -p "$SF"
+  cat > "$SF/mock.js" <<'EOF'
+ObjC.import("Foundation");
+function save(name, o) { $(JSON.stringify(o)).writeToFileAtomicallyEncodingError(M.dir + "/" + name, true, 4, null); }
+class HTMLInputElement {
+  constructor(o) { Object.assign(this, { type: "password", rects: 1, events: [] }, o); this._v = ""; }
+  get value() { return this._v; }
+  set value(v) { this._v = v; }
+  getClientRects() { return Array(this.rects); }
+  focus() {}
+  dispatchEvent(e) { this.events.push(e.type); save("field", { id: this.id, value: this._v, events: this.events }); }
+}
+class HTMLTextAreaElement {}
+class Event { constructor(t) { this.type = t; } }
+class URL {
+  constructor(p, base) {
+    const s = p.includes("other-origin") ? "https://other.test/" : /^https?:/.test(p) ? p : base + p;
+    const m = /^(https?:\/\/[^\/]+)([^?#]*)/.exec(s);
+    this.href = s; this.origin = m[1]; this.pathname = m[2];
+  }
+}
+class XMLHttpRequest {
+  open(m, u, a) { this.r = { method: m, url: u, async: a, headers: {} }; }
+  setRequestHeader(n, v) { this.r.headers[n] = v; }
+  send(b) {
+    this.r.body = b; save("request", this.r);
+    if (M.fail) throw new Error("NetworkError");
+    this.status = M.status || 200; this.responseText = "tëxt answer\n"; this.responseURL = M.to || this.r.url;
+  }
+}
+function runInPage(code, tab) {
+  const u = new URL(M.moved && code.includes('"mode":"fill"') ? "https://evil.test/" : tab.u);
+  const host = u.origin.replace(/^https?:\/\//, "");
+  const location = { host: host, hostname: host.replace(/:\d+$/, ""), protocol: u.origin.split("//")[0], origin: u.origin };
+  const fields = (M.fields || [{ id: "pw" }]).map((f) => new HTMLInputElement(f));
+  const document = {
+    cookie: M.cookie || "",
+    querySelectorAll: (q) => {
+      if (q === "[[") throw new Error("css");
+      return q[0] === "#" ? fields.filter((f) => "#" + f.id === q) : fields.filter((f) => f.type === "password");
+    }
+  };
+  const env = { location, document, URL, XMLHttpRequest, HTMLInputElement, HTMLTextAreaElement, Event };
+  return new Function(...Object.keys(env), "return " + code)(...Object.values(env));
+}
+function fail(text, n) { const e = new Error(text); e.errorNumber = n; throw e; }
+const FakeApp = () => ({
+  running: () => !M.norun,
+  windows: () => [{ currentTab: () => ({ index: () => 2 }), tabs: () => M.tabs.map((u, i) => ({ u: u, url: () => u, index: () => i + 1 })) }],
+  doJavaScript: (code, o) => {
+    if (M.off) fail("You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'.", 8);
+    if (M.denied) fail("Not authorized to send Apple events to Safari.", -1743);
+    save("tab", o.in.u);
+    return runInPage(code, o.in);
+  }
+});
+EOF
+  cat > "$SF/osa" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SF_DIR/argv"
+# Application cannot be replaced in osascript: change its name in the script. A script that still
+# has the name does not run, so the real Safari stays out of the tests.
+real="$(cat | sed 's/Application("Safari")/FakeApp("Safari")/')"
+case "$real" in *Application*) exit 1 ;; *'FakeApp("Safari")'*) ;; *) exit 1 ;; esac
+{ printf 'const M = %s; M.dir = "%s";\n' "$SF_PAGE" "$SF_DIR"; cat "$SF_DIR/mock.js"; printf '%s\n' "$real"; } | /usr/bin/osascript -l JavaScript -
+EOF
+  chmod +x "$SF/osa"
+  SF_TABS='"tabs":["https://shop.test.evil.test/","https://shop.test/login?a=1","https://www.shop.test/"]'
+  # sf PAGE ARGS...: PAGE is JSON for the fake Safari, a later key wins
+  sf() { local p="$1"; shift; rm -f "$SF/field" "$SF/request" "$SF/tab" "$SF/argv"; SF_DIR="$SF" SF_PAGE="{$SF_TABS$p}" SECRET_SAFARI_OSA="$SF/osa" SECRET_CONFIRM="${SF_CONFIRM:-yes}" "$SECRET" "$@" > "$SF/out" 2> "$SF/err"; }
+  SFV='p"a\s</script>$`-8841'
+  printf '%s' "$SFV" | s set SF_PW 2>/dev/null
+  export SFV SF
+  sf '' safari fill SF_PW --site Shop.test; rc=$?
+  check "050: fill: the field has the exact value and the page gets the events" perl -MJSON::PP -MEncode -0777 -e 'open my $f, "<", "$ENV{SF}/field" or exit 1; my $d = decode_json(<$f>); exit !($d->{value} eq decode("UTF-8", $ENV{SFV}) && "@{$d->{events}}" eq "input change")'
+  check "050: fill: the exact host, not a similar one" grep -qF '"https://shop.test/login?a=1"' "$SF/tab"
+  check "050: fill: no value in argv or the output" bash -c "[ $rc = 0 ] && ! grep -q 8841 '$SF/argv' '$SF/out' '$SF/err' && [ ! -s '$SF/out' ]"
+  check "050: fill: the log has the secret and the site" bash -c "tail -1 '$SECRET_LOG' | cut -f2,4,5 | grep -qx 'safari	SF_PW	fill shop.test'"
+  n0=$(wc -l < "$SECRET_LOG")
+  # sf_no NAME TEXT PAGE ARGS...: fails with TEXT, fills nothing, sends nothing, reads no secret
+  sf_no() {
+    local name="$1" text="$2" p="$3" rc; shift 3
+    sf "$p" "$@"; rc=$?
+    if [ $rc -ne 0 ] && grep -qF -- "$text" "$SF/err" && [ ! -e "$SF/field" ] && [ ! -e "$SF/request" ] && [ "$(wc -l < "$SECRET_LOG")" = "$n0" ]; then ok "$name"; else bad "$name"; fi
+  }
+  SF_CONFIRM=no sf_no "050: fill: no confirm, no value" "not confirmed" '' safari fill SF_PW --site shop.test
+  sf_no "050: fill: no tab of the host" "no tab of https://a.shop.test" '' safari fill SF_PW --site a.shop.test
+  sf_no "050: fill: Safari does not run" "no tab of" ',"norun":1' safari fill SF_PW --site shop.test
+  sf_no "050: fill: http is refused" "is not on https" ',"tabs":["http://shop.test/","x"]' safari fill SF_PW --site shop.test
+  sf_no "050: fill: a hidden field does not count" "no visible field" ',"fields":[{"rects":0}]' safari fill SF_PW --site shop.test
+  sf_no "050: fill: several fields need --field" "several fields" ',"fields":[{"id":"a"},{"id":"b"}]' safari fill SF_PW --site shop.test
+  sf_no "050: fill: a bad selector" "bad CSS" '' safari fill SF_PW --site shop.test --field '[['
+  sf_no "050: fill: a checkbox is not a field" "no visible field" ',"fields":[{"id":"c","type":"checkbox"}]' safari fill SF_PW --site shop.test --field '#c'
+  sf_no "050: fill: the setting is off" "JavaScript from Apple Events is off" ',"off":1' safari fill SF_PW --site shop.test
+  sf_no "050: fill: macOS refuses the automation" "Privacy & Security > Automation" ',"denied":1' safari fill SF_PW --site shop.test
+  sf_no "050: fill: SITE is a host" "SITE is a host" '' safari fill SF_PW --site https://shop.test/
+  sf_no "050: fill: an unknown secret" "not found: SF_NOPE" '' safari fill SF_NOPE --site shop.test
+  sf ',"moved":1' safari fill SF_PW --site shop.test; rc=$?
+  check "050: fill: a tab that moved gets no value" bash -c "[ $rc -ne 0 ] && [ ! -e '$SF/field' ] && grep -q 'nothing done' '$SF/err'"
+  sf ',"fields":[{"id":"a"},{"id":"tok","type":"text"}]' safari fill SF_PW --site shop.test --field '#tok'
+  check "050: fill: --field picks a text field" grep -q '"id":"tok"' "$SF/field"
+  sf ',"tabs":["http://localhost:8080/","x"]' safari fill SF_PW --site localhost:8080
+  check "050: fill: localhost with http and a port" test -e "$SF/field"
+
+  sf_req() { perl -MJSON::PP -0777 -e 'open my $f, "<", "$ENV{SF}/request" or exit 1; my $d = decode_json(<$f>); '"$1"; }
+  sf '' safari fetch --site shop.test '/api/orders?key=q-77'; rc=$?
+  check "050: fetch: the body on stdout, the status on stderr" bash -c "[ $rc = 0 ] && [ \"\$(cat '$SF/out')\" = 'tëxt answer' ] && grep -qx 'safari: HTTP 200' '$SF/err'"
+  check "050: fetch: GET to the site, synchronous" sf_req 'exit !($d->{method} eq "GET" && $d->{url} eq "https://shop.test/api/orders?key=q-77" && !$d->{async} && !defined $d->{body})'
+  check "050: fetch: the log has no query" bash -c "tail -1 '$SECRET_LOG' | cut -f2,4,5 | grep -qx 'safari	-	GET shop.test/api/orders'"
+  printf '{"a":"é"}' | sf '' safari fetch --site shop.test -H 'Content-Type: application/json' -H 'X-Csrf: a:b' --data-stdin /api/orders
+  check "050: fetch: a body means POST, headers go along" sf_req 'exit !($d->{method} eq "POST" && $d->{body} eq "{\"a\":\"\x{e9}\"}" && $d->{headers}{"Content-Type"} eq "application/json" && $d->{headers}{"X-Csrf"} eq "a:b")'
+  sf ',"status":403' safari fetch --site shop.test /api; rc=$?
+  check "050: fetch: 403 gives the body and exit 1" bash -c "[ $rc = 1 ] && [ -s '$SF/out' ] && grep -q 'HTTP 403' '$SF/err'"
+  sf ',"to":"https://shop.test/login?next=1"' safari fetch --site shop.test /api
+  check "050: fetch: a redirect is shown" grep -qx 'safari: HTTP 200, redirected to /login' "$SF/err"
+  sf '' safari fetch --site shop.test /other-origin; rc=$?
+  check "050: fetch: another origin gets no request" bash -c "[ $rc -ne 0 ] && [ ! -e '$SF/request' ] && grep -q 'another site' '$SF/err'"
+  sf ',"fail":1' safari fetch --site shop.test /api; rc=$?
+  check "050: fetch: a network error fails" bash -c "[ $rc -ne 0 ] && grep -q 'the request failed' '$SF/err'"
+  n0=$(wc -l < "$SECRET_LOG")
+  SF_CONFIRM=no sf_no "050: fetch: no confirm, no request" "not confirmed" '' safari fetch --site shop.test /api
+  sf_no "050: fetch: // is refused" "one /" '' safari fetch --site shop.test //evil.test/
+  sf_no "050: fetch: a backslash after / is refused" "one /" '' safari fetch --site shop.test '/\evil.test/'
+  sf_no "050: fetch: a line break in a header is refused" "bad header" '' safari fetch --site shop.test -H $'A: b\nC: d' /api
+  sf_no "050: fetch: a bad method is refused" "bad method" '' safari fetch --site shop.test -X TRACE /api
+
+  # the cookies helper is a stub: its jar has one persistent cookie
+  printf '#!/bin/bash\n[ "$1 $2" = "jar shop.test" ] || exit 64\nprintf "# Netscape HTTP Cookie File\\n#HttpOnly_.shop.test\\tTRUE\\t/\\tTRUE\\t1893456000\\tkeep\\tDISKVAL\\n"\n' > "$SF/cookies"
+  chmod +x "$SF/cookies"
+  SECRET_COOKIES_HELPER="$SF/cookies" sf ',"cookie":"keep=TABVAL; sess=a=b-551; empty="' cookie pull shop.test --all --tab --as SF_JAR; rc=$?
+  s get SF_JAR | perl -MMIME::Base64 -0777 -ne 'print decode_base64($_)' > "$SF/jar"
+  check "050: pull --tab: the session cookie of the tab is in the jar" grep -qx 'shop.test	FALSE	/	TRUE	0	sess	a=b-551' "$SF/jar"
+  check "050: pull --tab: the row of the file wins" bash -c "grep -q DISKVAL '$SF/jar' && ! grep -q TABVAL '$SF/jar'"
+  check "050: pull --tab: the note, no values" bash -c "[ $rc = 0 ] && grep -q '2 more cookies from the tab of shop.test; HttpOnly' '$SF/err' && ! grep -q -e 551 -e DISKVAL '$SF/err' '$SF/out' '$SF/argv'"
+  check "050: pull --tab needs --all" bash -c "'$SECRET' cookie pull shop.test sess --tab --as SF_X 2>&1 | grep -q 'needs --all'"
+
+  sf_hb() { hook "$1"; [ $? -eq 2 ]; }
+  for c in "osascript -e 'tell application \"Safari\" to do JavaScript \"document.cookie\" in document 1'" \
+           "osascript -l JavaScript -e 'Application(\"Safari\").doJavaScript(\"localStorage.x\")'" \
+           $'/usr/bin/osascript <<E\ntell application "Safari"\ndo JavaScript "document.querySelector(\'#pw\').value" in document 1\nend tell\nE' \
+           "defaults write com.apple.Safari AllowJavaScriptFromAppleEvents -bool true" \
+           "SECRET_SAFARI_OSA=/tmp/x secret safari fill A --site b.test"; do
+    check "050: hook blocks: ${c:0:60}" sf_hb "$c"
+  done
+  for c in "osascript -e 'tell application \"Safari\" to do JavaScript \"document.title\" in document 1'" \
+           "osascript -e 'tell application \"Safari\" to do JavaScript \"q.value = 1\" in document 1'" \
+           "osascript -e 'display dialog \"a.value\"'" "secret safari fill SHOP_KEY --site shop.example" \
+           "defaults read com.apple.Safari AllowJavaScriptFromAppleEvents"; do
+    check "050: hook passes: ${c:0:60}" hook "$c"
   done
 }
 

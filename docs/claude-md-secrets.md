@@ -127,6 +127,24 @@ meaning with the on-device model of macOS 27. Check the names that it gives in `
   cookie to it. Do NOT read the cookies back with `orca cookie get`, `cookies` in `orca exec` or
   `document.cookie`: the hook stops it.
 
+## How to use the open Safari tab
+
+- To put a secret into a form in the Safari of the user, run
+  `secret safari fill NAME --site SITE`. With several fields, add `--field CSS`. The command does not
+  send the form. Use only a site that the user named: the page gets the value.
+- To act on a site with the session of the user, run `secret safari fetch --site SITE PATH`. Add
+  `-X METHOD`, `-H 'NAME: VALUE'` and `--data-stdin` for a change. The answer goes into the
+  conversation: ask only for the data that you need.
+- SITE is the exact host. The user opens the site and logs in. If the command shows `no tab of`, ask
+  the user to open it.
+- The user confirms each run in a macOS dialog. Wait for it. If the user cancels, stop and ask why.
+- `secret cookie pull DOMAIN --all --tab --as NAME` also takes the session cookies without HttpOnly
+  from the tab. For HttpOnly session cookies, use the Safari extension.
+- If the command shows `JavaScript from Apple Events is off`, tell the user where the setting is. Do
+  NOT change it.
+- Do NOT read cookies, the storage or the fields of a page with `osascript`: the hook stops it. Do
+  NOT put such a script into a file to go around the hook.
+
 ## Rules
 
 - Do NOT run `secret get`. Do NOT print, echo or log a value. Exception: the user asks for it.

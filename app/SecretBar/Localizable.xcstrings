@@ -9866,6 +9866,98 @@
         }
       }
     },
+    "Put the value of %@ into the page %@?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wert von %1$@ in die Seite %2$@ einsetzen?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Poner el valor de %1$@ en la página %2$@?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insérer la valeur de %1$@ dans la page %2$@ ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserire il valore di %1$@ nella pagina %2$@?"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wstawić wartość %1$@ na stronę %2$@?"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colocar o valor de %1$@ na página %2$@?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вставить значение %1$@ на страницу %2$@?"
+          }
+        }
+      }
+    },
+    "Send a request to %@ from your Safari session?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anfrage an %@ aus deiner Safari-Sitzung senden?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Enviar una solicitud a %@ desde tu sesión de Safari?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer une requête à %@ depuis votre session Safari ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inviare una richiesta a %@ dalla tua sessione di Safari?"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wysłać żądanie do %@ z Twojej sesji Safari?"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar um pedido para %@ a partir da sua sessão do Safari?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить запрос на %@ из вашей сессии Safari?"
+          }
+        }
+      }
+    },
     "Send the value of %@ to GitHub?" : {
       "localizations" : {
         "de" : {
