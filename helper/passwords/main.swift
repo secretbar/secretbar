@@ -373,6 +373,11 @@ func run() throws -> Int32 {
     let code = try askCode(command: codeCommand, args: codeArgs + [mode] + items.map { $0.name })
     do { _ = try bridge.call("finishPairing", [code], timeout: 30) } catch let f as Failure { throw Failure(5, f.message) }
 
+    // 0: found, 3: no results (research 046). Another status is an error, not "missing" (055).
+    func answered(_ r: [String: Any], _ found: Int) throws {
+        let status = r["status"] as? Int
+        if found == 0, status != 0, status != 3 { throw Failure(1, "the Passwords helper answered with status \(status.map(String.init) ?? "none")") }
+    }
     var failed = false
     for item in items {
         do {
@@ -394,10 +399,12 @@ func run() throws -> Int32 {
             case "status":
                 let r = try bridge.dict("compare", [item.site, item.user, item.value!])
                 let found = r["found"] as? Int ?? 0
+                try answered(r, found)
                 emit("\(item.name)\t\(found == 0 ? "missing" : (r["same"] as? Bool == true ? "in sync" : "differs"))")
             default:
                 let r = try bridge.dict("take", [item.site, item.user])
                 let found = r["found"] as? Int ?? 0
+                try answered(r, found)
                 if found == 1, let v = r["value"] as? String, !v.isEmpty { emit("\(item.name)\ttaken\t\(hex(v))") } else { emit("\(item.name)\t\(found == 0 ? "missing" : "ambiguous")") }
             }
         } catch let f as Failure {

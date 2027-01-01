@@ -102,7 +102,7 @@ check "051: mv with a refused read keeps the secret" bash -c '[ "$1" -ne 0 ] && 
 security delete-keychain "$KC9" 2>/dev/null
 
 # --- 012: SecretBar. Parse of command output (--selftest); binary without entitlements and without keychain calls
-APP_SUM="$(cat "$ROOT"/app/SecretBar/*.swift "$ROOT/app/SecretBar.xcodeproj/project.pbxproj" "$ROOT"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$ROOT/app/SecretBar/Localizable.xcstrings" "$ROOT/app/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1)"
+APP_SUM="$("$ROOT/app/build.sh" --hash)"
 if [ ! -x "$ROOT/build/SecretBar.app/Contents/MacOS/SecretBar" ] || [ "$(cat "$ROOT/build/SecretBar.src-sha256" 2>/dev/null)" != "$APP_SUM" ]; then
   "$ROOT/app/build.sh" "$ROOT/build" >/dev/null 2>&1 || true
 fi
@@ -159,6 +159,23 @@ for c in $'cat > spec.md <<\'EOF\'\nrun `secret touchid repair` after an upgrade
   check "023: hook passes: ${c//$'\n'/ ⏎ }" hook "$c"
 done
 
+# 055: other forms of the same commands
+for c in '~/.local/bin/secret get X' '"$HOME/.local/bin/secret" get X' 'if secret get X; then :; fi' 'for i in 1; do secret get X; done' \
+         '! secret get X' 'env A=1 secret get X' 'timeout 5 secret get X' "bash -c 'secret get X'" 'sh -lc "cd x; secret get X"' "eval 'secret get X'" \
+         '/opt/homebrew/bin/secret yolo on' '/opt/homebrew/bin/secret touchid off' \
+         '/usr/bin/security find-generic-password -s X -w' 'security -q find-generic-password -w' 'security find-generic-password -ws X' \
+         'cat .env.local' 'cat app/.env.production' '/bin/cat .env' 'grep TOKEN .env' 'sed -n 1p ./.env' 'awk 1 .env.local' 'xxd .env' \
+         "secret run X -- sh -c 'env'" "secret run X -- bash -c 'cd x; env | sort'" 'secret run X -- /usr/bin/env' "secret run X -- sh -c 'printenv X'" \
+         $'cat > f <<EOF\n$(secret get X)\nEOF'; do
+  check "055: hook blocks: ${c//$'\n'/ ⏎ }" hook_blocks "$c"
+done
+for c in 'grep -n ".env" README.md' 'grep -q TOKEN .env' 'grep -c = .env' "sed -i '' 's/a/b/' .env" 'cat .env.example' 'ls -la .env' \
+         "secret run X -- sh -c 'set -e; make'" "secret run --mask X -- env A=1 make" 'secret run -e .env.local -- make' 'secret check .env' \
+         'security find-generic-password -s X' 'secret ls -l' '~/.local/bin/secret ls' "bash -c 'secret ls'" \
+         $'cat > f <<\'END-DOC\'\nsecret get X\nEND-DOC'; do
+  check "055: hook passes: ${c//$'\n'/ ⏎ }" hook "$c"
+done
+
 # --- 023: hook and agent rules for Claude Code (temporary settings.json and CLAUDE.md)
 CS="$TMP/claude/settings.json"; CM="$TMP/claude/CLAUDE.md"
 mkdir -p "$TMP/claude"
@@ -174,6 +191,16 @@ check "023: claude: own text kept" grep -qx 'keep this' "$CM"
 "$ROOT/hooks/install-claude.sh" /opt/elsewhere "$CS" "$CM" 2>/dev/null
 check "023: claude: a new root replaces the block" bash -c "[ \$(grep -c '^@' '$CM') = 1 ] && grep -qx '@/opt/elsewhere/docs/claude-md-secrets.md' '$CM' && grep -qx 'keep this' '$CM'"
 check "023: claude: a new root replaces the hook" test "$(hooks_of "$CS")" = "/other/hook.sh /opt/elsewhere/hooks/claude-pretooluse.sh"
+# 055: a path with a space, files that are links
+SP="$TMP/with space"; mkdir -p "$SP/hooks" "$TMP/dot"
+printf '#!/bin/sh\nexit 2\n' > "$SP/hooks/claude-pretooluse.sh"; chmod +x "$SP/hooks/claude-pretooluse.sh"
+printf '{"hooks": {}}\n' > "$TMP/dot/settings.json"; printf '# dot\n' > "$TMP/dot/CLAUDE.md"
+ln -s ../dot/settings.json "$TMP/claude/s-link"; ln -s ../dot/CLAUDE.md "$TMP/claude/m-link"
+"$ROOT/hooks/install-claude.sh" "$SP" "$TMP/claude/s-link" "$TMP/claude/m-link" 2>/dev/null
+"$ROOT/hooks/install-claude.sh" "$SP" "$TMP/claude/s-link" "$TMP/claude/m-link" 2>/dev/null
+sh -c "$(hooks_of "$TMP/dot/settings.json")"; rc=$?
+check "055: claude: the shell can run a hook in a folder with a space" test "$rc" = 2
+check "055: claude: links stay links and their targets change" bash -c '[ -L "$1/s-link" ] && [ -L "$1/m-link" ] && grep -q "^@" "$2/CLAUDE.md" && grep -q "^# dot" "$2/CLAUDE.md"' _ "$TMP/claude" "$TMP/dot"
 check "014: copy under Claude Code is refused" bash -c "out=\$(CLAUDECODE=1 '$SECRET' copy T_B 2>&1); [ \$? -ne 0 ] && [[ \$out == *'copy is for the user'* ]]"
 check "014: SECRET_VIA names the source in the log" bash -c "SECRET_VIA=shortcuts '$SECRET' get T_B >/dev/null && tail -1 '$SECRET_LOG' | cut -f3 | grep -qx shortcuts"
 check "014: SECRET_VIA cannot hide the agent" bash -c "CLAUDECODE=1 SECRET_VIA=secretbar '$SECRET' run T_B -- true && tail -1 '$SECRET_LOG' | cut -f3 | grep -qx agent"
@@ -276,6 +303,23 @@ check "040: the check finds a lost placeholder" grep -q 'extension: de placehold
 check "040: the check finds a missing locale file" grep -q 'cannot read .*/fr/messages.json' <<< "$L10N_BAD"
 unset L10N_OUT L10N_BAD
 
+# 055: the cookies of the parent domain, each cookie once
+check "055: popup.js joins the url and the domain query" test "$(osascript -l JavaScript - "$ROOT/app/extension/popup.js" 2>&1 <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  var s = $.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null).js;
+  var el = { addEventListener: function () {} };
+  var never = { then: function () {} };
+  var f = new Function("document", "browser", s + "; return { mergeCookies, buildJar };");
+  var r = f({ getElementById: function () { return el; } }, { tabs: { query: function () { return never; } } });
+  var login = { domain: ".shop.test", path: "/", name: "login", value: "a", session: true }, own = { domain: "www.shop.test", path: "/", name: "own", value: "b", session: true };
+  var m = r.mergeCookies([[login, own], [own]]);
+  return m.length + " " + (r.buildJar(m).match(/\.shop\.test\tTRUE/) ? "parent" : "no parent");
+}
+JS
+)" = "2 parent"
+check "055: popup.js asks by url" grep -q 'getAll({ url: tab.url })' "$ROOT/app/extension/popup.js"
+
 # --- 030: bridge daemon (loopback), without a browser
 BR_DIR="$ROOT/build/test"
 BR="$BR_DIR/secret-bridge-test"
@@ -315,8 +359,21 @@ else
   check "030-bridge: a body without cookies is refused and stores nothing" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary 'nothing here' -H 'X-Secret-Token: $BTOK' '$U/jar?as=BR_EMPTY')\" = 422 ] && ! '$SECRET' has BR_EMPTY"
   check "030-bridge: preflight OPTIONS answers 204" test "$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS "$U/jar")" = 204
   check "030-bridge: the daemon does not print cookie values" bash -c "! grep -q -e BRSESS -e BRPREF '$TMP/bridge/bridge.err'"
+  # 055: silent clients, an import that ends early, a pid file of another process
+  perl -MIO::Socket::INET -e 'my @c = map { IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $ARGV[0]) } 1 .. 100; sleep 8' "$BRP" & SILENT=$!
+  sleep 0.5
+  check "055: bridge: 100 silent clients do not block a request" test "$(curl -s --max-time 4 -o /dev/null -w '%{http_code}' -X OPTIONS "$U/jar")" = 204
+  kill "$SILENT" 2>/dev/null; wait "$SILENT" 2>/dev/null
+  perl -e 'print "x" x 3000000' > "$TMP/big.jar"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @"$TMP/big.jar" -H "X-Secret-Token: $BTOK" "$U/jar?as=__secret-cli.x")"
+  check "055: bridge: a refused large jar gives 422 and the daemon stays" bash -c '[ "$1" = 422 ] && [ "$(curl -s -o /dev/null -w "%{http_code}" -X OPTIONS "$2/jar")" = 204 ]' _ "$code" "$U"
   check "030-bridge: stop" bash -c "'$SECRET' cookie bridge stop | grep -q stopped && sleep 0.3 && ! curl -s --max-time 2 '$U/jar' && [ ! -e '$TMP/bridge/bridge.pid' ]"
   check "030-bridge: stop when not running" bash -c "'$SECRET' cookie bridge stop | grep -q 'not running'"
+  sleep 30 & OTHER=$!
+  echo "$OTHER" > "$TMP/bridge/bridge.pid"
+  out="$(s cookie bridge stop)"
+  check "055: bridge: stop does not end another process" bash -c '[[ $1 == *"not running"* ]] && kill -0 "$2"' _ "$out" "$OTHER"
+  kill "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null
   check "030-bridge: no helper: unavailable" bash -c "out=\$(SECRET_BRIDGE_BIN='$TMP/none' '$SECRET' cookie bridge start 2>&1); [ \$? -ne 0 ] && [[ \$out == *'not available'* ]]"
   "$SECRET" cookie bridge stop >/dev/null 2>&1
   unset SECRET_BRIDGE_STATE SECRET_BRIDGE_PORT SECRET_BRIDGE_BIN
@@ -425,6 +482,25 @@ check "042: a failed rehelper: the old auth helper stays" bash -c "[ \"\$(cat '$
 check "042: a failed rehelper: the last line is the warning" bash -c "tail -1 '$IR/out' | grep -q '^install.sh: the Touch ID helper of the file keychain kept the old build'"
 inst042 0; rc=$?
 check "042: rehelper ok: exit code 0 and the new auth helper" bash -c "[ $rc = 0 ] && [ \"\$(cat '$IR/build/secret-auth')\" = new ] && ! grep -q 'kept the old build' '$IR/out'"
+
+# 055: the installed app stays when the copy fails; the link stays when the store helper is missing
+check "055: install and build use the same hash" bash -c '! grep -q "shasum.*Localizable\|_locales" "$1/install.sh" && [ "$(grep -c -- "--hash" "$1/install.sh")" = 2 ]' _ "$ROOT"
+IA="$TMP/app055"; mkdir -p "$IA/build/SecretBar.app" "$IA/dest/SecretBar.app" "$IA/home/Applications" "$IA/stub"
+echo old > "$IA/dest/SecretBar.app/v"; echo new > "$IA/build/SecretBar.app/v"
+printf '#!/bin/sh\nexit 1\n' > "$IA/stub/ditto"; printf '#!/bin/sh\nexit 0\n' > "$IA/stub/pkill"; chmod +x "$IA"/stub/*
+{ echo 'set -euo pipefail; root="$1"; warn=""'; sed -n '/^install_app() {/,/^}/p' "$ROOT/install.sh"; echo 'install_app SecretBar "$root/dest/SecretBar.app" || echo "warn: $warn"'; } > "$IA/run.sh"
+out="$(HOME="$IA/home" PATH="$IA/stub:$PATH" bash "$IA/run.sh" "$IA")"
+check "055: a failed copy keeps the installed app" bash -c '[ "$(cat "$1/dest/SecretBar.app/v")" = old ] && [ ! -e "$1/dest/SecretBar.app.new" ] && [[ $2 == warn:*"not copied"* ]]' _ "$IA" "$out"
+rm "$IA/stub/ditto"
+HOME="$IA/home" PATH="$IA/stub:$PATH" bash "$IA/run.sh" "$IA" >/dev/null
+check "055: a good copy replaces the app" bash -c '[ "$(cat "$1/dest/SecretBar.app/v")" = new ] && [ ! -e "$1/dest/SecretBar.app.new" ]' _ "$IA"
+mkdir -p "$IR/home/.local/state/secret" "$IR/home/.local/bin"
+echo vault > "$IR/home/.local/state/secret/store"; ln -sfn /old/place/secret "$IR/home/.local/bin/secret"
+inst042 0; rc=$?
+check "055: no store helper: the old link stays and the exit code is 1" bash -c '[ "$1" = 1 ] && [ "$(readlink "$2")" = /old/place/secret ]' _ "$rc" "$IR/home/.local/bin/secret"
+printf '#!/bin/sh\n' > "$IR/build/secret-vault"; chmod +x "$IR/build/secret-vault"
+inst042 0; rc=$?
+check "055: with the store helper the link moves" bash -c '[ "$1" = 0 ] && [ "$(readlink "$2")" = "$3/bin/secret" ]' _ "$rc" "$IR/home/.local/bin/secret" "$IR"
 
 # --- 048: SecretBar finds the command through the first link only (the brew opt link stays)
 if command -v swiftc >/dev/null 2>&1; then

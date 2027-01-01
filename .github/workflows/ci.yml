@@ -29,7 +29,7 @@ jobs:
           shellcheck -S warning bin/secret install.sh hooks/install-claude.sh \
             helper/*/build.sh app/build.sh app/extension/build.sh tests/run.sh tests/lib.sh
           # the test files build commands for bash -c: these codes are their normal form
-          shellcheck -x -S warning -e SC1007,SC2034,SC2089,SC2090,SC2154,SC2209 tests/parts/*.sh
+          shellcheck -x -S warning -e SC1007,SC2034,SC2088,SC2089,SC2090,SC2154,SC2209 tests/parts/*.sh
 
       - name: actionlint
         run: pipx run --spec actionlint-py==1.7.12.24 actionlint

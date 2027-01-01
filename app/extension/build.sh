@@ -5,6 +5,10 @@
 #   app/extension/build.sh OUTDIR  ->  OUTDIR/SecretBarCookies.app and .src-sha256
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+src_hash() {
+  cat "$here"/manifest.json "$here"/*.html "$here"/*.js "$here"/_locales/*/messages.json "$here"/icons/* | shasum -a 256 | cut -d' ' -f1
+}
+[ "${1:-}" != --hash ] || { src_hash; exit 0; }
 out="${1:?OUTDIR}"
 app_name="SecretBarCookies"
 bundle_id="local.secretcli.SecretBarCookies"
@@ -40,5 +44,5 @@ rm -rf "$out/$app_name.app.new"
 cp -R "$app" "$out/$app_name.app.new"
 rm -rf "$out/$app_name.app"
 mv "$out/$app_name.app.new" "$out/$app_name.app"
-cat "$here"/manifest.json "$here"/*.html "$here"/*.js "$here"/_locales/*/messages.json "$here"/icons/* | shasum -a 256 | cut -d' ' -f1 > "$out/$app_name.src-sha256"
+src_hash > "$out/$app_name.src-sha256"
 echo "$out/$app_name.app"

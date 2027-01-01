@@ -9,18 +9,24 @@ my $cmd = eval { decode_json($in)->{tool_input}{command} };
 exit 0 unless defined $cmd && length $cmd;
 
 # 023: a heredoc body that cat, tee or git get as text (a file, a commit message) is not commands.
-# If the output goes on through a pipe, the body stays and is checked.
+# If the output goes on through a pipe, the body stays and is checked. The same (055) for a body
+# without quotes around the word: the shell runs its $( ) and backquotes.
 sub strip_text_heredocs {
   my @lines = split /\n/, shift, -1;
   my @out;
   while (@lines) {
     my $l = shift @lines;
     push @out, $l;
-    next unless $l =~ /(?:^|[;&({])\s*(?:cat|tee|git)\b[^;&|]*<<-?\s*(['"]?)(\w+)\1[^|]*$/;
-    my $word = $2;
+    next unless $l =~ /(?:^|[;&({])\s*(?:cat|tee|git)\b[^;&|]*<<-?\s*(['"]?)([\w-]+)\1[^|]*$/;
+    my ($quote, $word, @body) = ($1, $2);
     while (@lines) {
       my $b = shift @lines;
-      if ($b =~ /^\t*\Q$word\E\s*$/) { push @out, $b; last }
+      if ($b =~ /^\t*\Q$word\E\s*$/) {
+        push @out, @body if !length $quote && grep { /\$\(|`/ } @body;
+        push @out, $b;
+        last;
+      }
+      push @body, $b;
     }
   }
   return join "\n", @out;
@@ -34,21 +40,32 @@ sub block {
 }
 
 my $seg = qr/[^;&|\n]*/;
-# start of a command: start of a line or after ; & | ( { $( `, with prefixes such as VAR=1 and sudo
-my $at = qr/(?:^|[;&|({\n`]|\$\()\s*(?:(?:sudo|command|exec|nohup|time|xargs)\s+)*(?:\w+=\S*\s+)*/m;
+# start of a command: start of a line, after ; & | ( { $( `, or the text of sh -c and eval; with
+# prefixes such as VAR=1, sudo, env and the words of the shell (055)
+my $sh = qr/\b(?:ba|da|k|z)?sh\s+(?:-\w+\s+)*-\w*c\s+["']/;
+my $pre = qr/(?:(?:sudo|command|exec|nohup|time|xargs|env|nice|if|then|do|else|elif|while|until|!)\s+(?:-\S+\s+)*|timeout\s+(?:-\S+\s+)*\S+\s+|\w+=\S*\s+)*/;
+my $at = qr/(?:^|[;&|({\n`]|\$\(|$sh|\beval\s+["'])\s*$pre/m;
+# the folder of a program, with or without quotes
+my $dir = qr/["']?(?:[^\s;&|"']*\/)?/;
+my $secret = qr/${dir}secret["']?/;
+my $security = qr/${dir}security["']?\s+(?:-\S+\s+)*/;
+my $envfile = qr/\.env(?!\.(?:example|sample|template|dist)\b)(?:\.[\w-]+)*(?![\w.-])/;
 my @rules = (
-  [ qr/$at\bsecret\s+get\b/, 'secret get prints the value' ],
-  [ qr/$at\bsecret\s+copy\b/, 'secret copy puts the value on the clipboard, which the agent can read' ],
-  [ qr/$at\bsecurity\s+find-(?:generic|internet)-password\b$seg\s-[A-Za-z]*w\b/, 'security find-*-password -w prints the value' ],
-  [ qr/$at\bsecurity\s+find-(?:generic|internet)-password\b$seg\s-[A-Za-z]*g\b/, 'security find-*-password -g prints the value' ],
-  [ qr/$at\bsecurity\s+dump-keychain\b$seg\s-[A-Za-z]*d/, 'security dump-keychain -d prints the values' ],
-  [ qr/$at\b(?:cat|less|more|head|tail|bat|nl|strings)\b$seg(?:^|[\s\/'"])\.env(?!\.(?:example|sample|template))(?![\w.-])/, 'printing .env shows its values' ],
-  [ qr/$at\bsecret\s+run\b$seg\s--\s+(?:env|printenv)\s*(?:$|[;&|>])/, 'env inside secret run prints the values' ],
-  [ qr/$at\bsecret\s+run\b$seg\s--\s+printenv\b/, 'printenv inside secret run prints the values' ],
-  [ qr/$at\bsecret\s+run\b$seg\s--\s+(?:set|declare\s+-p|export\s+-p)\s*(?:$|[;&|>])/, 'set inside secret run prints the values' ],
-  [ qr/$at\bsecret\s+touchid\s+(?:off|grace|repair)\b/, 'only the user changes the Touch ID settings' ],
+  [ qr/$at$secret\s+get\b/, 'secret get prints the value' ],
+  [ qr/$at$secret\s+copy\b/, 'secret copy puts the value on the clipboard, which the agent can read' ],
+  [ qr/$at${security}find-(?:generic|internet)-password\b$seg\s-[A-Za-z]*w[A-Za-z]*(?=[\s;&|)"'`]|$)/, 'security find-*-password -w prints the value' ],
+  [ qr/$at${security}find-(?:generic|internet)-password\b$seg\s-[A-Za-z]*g[A-Za-z]*(?=[\s;&|)"'`]|$)/, 'security find-*-password -g prints the value' ],
+  [ qr/$at${security}dump-keychain\b$seg\s-[A-Za-z]*d/, 'security dump-keychain -d prints the values' ],
+  [ qr/$at$dir(?:cat|less|more|head|tail|bat|nl|strings|xxd|od|hexdump)\b$seg(?:^|[\s\/'"])$envfile/, 'printing .env shows its values' ],
+  # a pattern in quotes is not a file; grep -q, -c, -l and sed -i print no value
+  [ qr/$at$dir(?!(?:e?grep|rg)\s(?:$seg\s)?-\w*[qcl]\w*\s)(?!sed\s(?:$seg\s)?-\w*i)(?:e?grep|rg|awk|sed)\s$seg[\s\/]$envfile(?=[\s;&|)]|$)/, 'printing .env shows its values' ],
+  [ qr/$at$secret\s+run\b$seg\s--\s+$dir(?:ba|da|k|z)?sh\s+(?:-\w+\s+)*-\w*c\s+["'](?:[^"']*[;&|])?\s*(?:(?:env|set)\s*(?=["';&|>])|printenv\b)/, 'env inside secret run prints the values' ],
+  [ qr/$at$secret\s+run\b$seg\s--\s+$dir(?:env|printenv)\s*(?:$|[;&|>])/, 'env inside secret run prints the values' ],
+  [ qr/$at$secret\s+run\b$seg\s--\s+${dir}printenv\b/, 'printenv inside secret run prints the values' ],
+  [ qr/$at$secret\s+run\b$seg\s--\s+(?:set|declare\s+-p|export\s+-p)\s*(?:$|[;&|>])/, 'set inside secret run prints the values' ],
+  [ qr/$at$secret\s+touchid\s+(?:off|grace|repair)\b/, 'only the user changes the Touch ID settings' ],
   [ qr/touchid-ok\b/, 'only the user changes the Touch ID settings' ],
-  [ qr/$at\bsecret\s+yolo\s+on\b/, 'only the user turns YOLO on' ],
+  [ qr/$at$secret\s+yolo\s+on\b/, 'only the user turns YOLO on' ],
   [ qr/\bSecretBar["']?\s+["']?--dialog\b/, 'the windows of SecretBar are for the command secret only' ],
   [ qr/(?:$at|--\s+|\s-c\s+["']\s*)(?:cat|less|more|head|tail|bat|nl|strings|cp|mv|xxd|od|hexdump|base64|grep|egrep|rg|awk|sed|perl|python3?|tee|dd|sort|uniq|cut|paste|tr)\s+(?:-\S+\s+)*$seg(?:\$\{?SECRET_COOKIE_JAR\b|[^\s"']*secret-jar\.)/, 'the cookie jar file holds the cookie values' ],
   [ qr/<\s*["']?(?:\$\{?SECRET_COOKIE_JAR\b|[^\s"']*secret-jar\.)/, 'the cookie jar file holds the cookie values' ],

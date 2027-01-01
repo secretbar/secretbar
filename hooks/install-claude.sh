@@ -8,17 +8,22 @@ root="${1:?ROOT}"
 settings="${2:-$HOME/.claude/settings.json}"
 claude_md="${3:-$HOME/.claude/CLAUDE.md}"
 mkdir -p "$(dirname "$settings")" "$(dirname "$claude_md")"
+# a link into a dotfiles folder stays a link: write to its target
+real() { /usr/bin/python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+settings="$(real "$settings")"
+claude_md="$(real "$claude_md")"
 
 [ -f "$settings" ] || echo '{}' > "$settings"
 cp -p "$settings" "$settings.bak"
 # python3, not perl: json in python keeps the key order of the file
 /usr/bin/python3 - "$settings" "$root/hooks/claude-pretooluse.sh" <<'PY'
-import json, sys
-path, hook = sys.argv[1], sys.argv[2]
+import json, os, shlex, shutil, sys
+# the shell runs the command: a path with a space needs quotes, else the hook never starts (055)
+path, hook = sys.argv[1], shlex.quote(sys.argv[2])
 with open(path) as f:
     data = json.load(f)
 pre = data.setdefault('hooks', {}).setdefault('PreToolUse', [])
-ours = lambda h: h.get('command', '').endswith('/hooks/claude-pretooluse.sh')
+ours = lambda h: h.get('command', '').rstrip('\'"').endswith('/hooks/claude-pretooluse.sh')
 if any(h.get('command') == hook for e in pre for h in e.get('hooks', [])) \
         and sum(ours(h) for e in pre for h in e.get('hooks', [])) == 1:
     print('claude hook: already in ' + path, file=sys.stderr)
@@ -27,9 +32,11 @@ for e in pre:
     e['hooks'] = [h for h in e.get('hooks', []) if not ours(h)]
 pre[:] = [e for e in pre if e.get('hooks')]
 pre.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': hook}]})
-with open(path, 'w') as f:
+with open(path + '.new', 'w') as f:
     json.dump(data, f, indent=2, ensure_ascii=False)
     f.write('\n')
+shutil.copymode(path, path + '.new')
+os.replace(path + '.new', path)
 print('claude hook: ' + hook + ' in ' + path, file=sys.stderr)
 PY
 

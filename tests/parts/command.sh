@@ -289,6 +289,30 @@ function run(argv) {
 }
 JS
 )" = "768 ffffffffffffffffc90fdaa2 ffffffffffffffff 1 65536 384 compare,finishPairing,hello,push,startPairing,take"
+check "055: bridge.js: a timeout ends the session, a late answer goes nowhere" test "$(osascript -l JavaScript - "$ROOT/helper/passwords/extension/bridge.js" 2>&1 <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  var s = $.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null).js;
+  var ports = [], timers = [];
+  var chrome = { runtime: { connectNative: function () {
+    var p = { closed: false, onMessage: { addListener: function (f) { p.message = f; } }, onDisconnect: { addListener: function () {} },
+              postMessage: function () {}, disconnect: function () { p.closed = true; } };
+    ports.push(p); return p; } } };
+  var f = new Function("chrome", "crypto", "TextEncoder", "TextDecoder", "setTimeout", "clearTimeout",
+    s + "; session = { key: 1 }; return { request, session: () => session, waiting: () => !!waiter };");
+  var r = f(chrome, {}, function () {}, function () {}, function (f) { timers.push(f); return 0; }, function () {});
+  var any = function () { return true; };
+  r.request({}, any, 1).catch(function () {});
+  timers[0]();
+  var ended = ports[0].closed && r.session() === null;
+  r.request({}, any, 1).catch(function () {});
+  ports[0].message({ late: true });
+  var kept = r.waiting();
+  ports[1].message({ own: true });
+  return [ended, kept, r.waiting(), ports.length].join(" ");
+}
+JS
+)" = "true true false 2"
 check "046: bridge.js: each message of an item has a url (the helper of macOS stops without it)" grep -q 'const msg = { cmd, tabId: 0, frameId: 0, url: body.URL || body.NURL || ""' "$ROOT/helper/passwords/extension/bridge.js"
 for c in 'build/secret-passwords pull --extension x --code-command y' \
          'echo x | ~/tools/build/secret-passwords-test push' \
