@@ -446,7 +446,7 @@ if swiftc -swift-version 5 -O -D SECRET_TEST "$ROOT/helper/secret-auth.swift" -o
     && codesign -f -s - -o runtime "$TH" 2>/dev/null; then
   KC3="$TMP/third.keychain-db"
   printf 'create-keychain -p "test" "%s"\n' "$KC3" | security -i >/dev/null
-  trap 'for k in "$SECRET_KEYCHAIN" "$KC2" "$KC3"; do security delete-keychain "$k" 2>/dev/null; done; rm -rf "$TMP"' EXIT
+  trap 'for k in "$SECRET_KEYCHAIN" "$KC2" "$KC3" "${KC9:-}"; do security delete-keychain "$k" 2>/dev/null; done; rm -rf "$TMP"' EXIT
   export SECRET_TEST_AUTH="$TMP/auth-answer" SECRET_TEST_AUTH_LOG="$TMP/auth-log" SECRET_AUTH_STAMP="$TMP/auth-stamp"
   echo allow > "$SECRET_TEST_AUTH"
   s3() { SECRET_KEYCHAIN="$KC3" SECRET_AUTH_HELPER="$TH" SECRET_NO_DIALOG= "$SECRET" "$@"; }
@@ -1437,6 +1437,104 @@ EOF
     check "050: hook passes: ${c:0:60}" hook "$c"
   done
 }
+
+# --- 051: values are not lost, changed or shown by mistake (own keychain)
+KC9="$TMP/v051.keychain-db"
+printf 'create-keychain -p "test" "%s"\n' "$KC9" | security -i >/dev/null
+D9="$TMP/v051"; mkdir -p "$D9/real" "$D9/link"
+s9() { SECRET_KEYCHAIN="$KC9" SECRET_AUTH_HELPER="$D9/none" "$SECRET" "$@"; }
+echo fict-value-one | s9 set N_ONE 2>/dev/null
+echo fict-value-two | s9 set N_TWO 2>/dev/null
+
+# run: CMD is a program, not a function or a builtin of the script
+out="$(s9 run --mask N_ONE -- read_values reason N_TWO 2>&1)"; rc=$?
+check "051: run does not call functions of the script" bash -c '[ "$1" -eq 127 ] && [[ $2 != *fict-value* ]]' _ "$rc" "$out"
+out="$(s9 run --mask N_ONE -- declare 2>&1)"; rc=$?
+check "051: run does not call builtins that show variables" bash -c '[ "$1" -eq 127 ] && [[ $2 != *fict-value* ]]' _ "$rc" "$out"
+s9 run --mask N_ONE -- sh -c 'exit 7'; rc=$?
+check "051: run keeps the exit code with the mask" test "$rc" -eq 7
+
+# run: the environment of the caller and the lines of .env reach CMD as they are
+check "051: run keeps variables of the caller with names of the script" test \
+  "$(VERSION=mine ROOT=mine name=mine s9 run N_ONE -- sh -c 'echo "$VERSION $ROOT $name $N_ONE"')" = "mine mine mine fict-value-one"
+check "051: run --mask keeps them too" test \
+  "$(VERSION=mine name=mine s9 run --mask N_ONE -- sh -c 'echo "$VERSION $name"')" = "mine mine"
+printf 'mask=0\nLOG=debug\nvalue=abc\nUID=1000\nSECONDS=5\nX="a b"\nN_ONE=secret:N_ONE\n' > "$D9/names.env"
+out="$(cd "$D9" && CLAUDECODE=1 s9 run -e names.env -- /usr/bin/env 2>&1)"
+check "051: .env names of the script and of bash reach the command" bash -c '
+  for l in mask=0 LOG=debug value=abc UID=1000 SECONDS=5 "X=a b"; do grep -qxF -- "$l" <<< "$1" || exit 1; done' _ "$out"
+check "051: a .env line does not switch the mask off" bash -c 'grep -qx "N_ONE=\*\*\*" <<< "$1" && [[ $1 != *fict-value* ]]' _ "$out"
+check "051: a .env line does not move the log" test ! -e "$D9/debug"
+check "051: no internal variable in the environment of the command" bash -c '! grep -q "^SECRET__" <<< "$1"' _ "$out"
+
+# import: each write has its own result, a link stays a link
+big="$(printf '%5000s' '' | tr ' ' a)"
+echo old-value | s9 set I_BIG 2>/dev/null
+printf 'BIG=%s\nSMALL=fict-small\n' "$big" > "$D9/big.env"; cp "$D9/big.env" "$D9/big.copy"
+out="$(s9 import -p I_ "$D9/big.env" 2>&1)"; rc=$?
+check "051: import with a failed write stops with the reason" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"too long"* ]]' _ "$rc" "$out"
+check "051: import with a failed write keeps the file and the old value" bash -c 'cmp -s "$1" "$2" && [ "$3" = old-value ]' _ "$D9/big.env" "$D9/big.copy" "$(s9 get I_BIG)"
+printf 'LINKED=fict-linked\n' > "$D9/real/.env"; chmod 600 "$D9/real/.env"; ln -s ../real/.env "$D9/link/.env"
+s9 import "$D9/link/.env" 2>/dev/null
+check "051: import through a link changes the real file" bash -c '[ -L "$1/link/.env" ] && [ "$(cat "$1/real/.env")" = "LINKED=secret:LINKED" ] && [ "$(stat -f %Lp "$1/real/.env")" = 600 ]' _ "$D9"
+
+# .env lines
+printf 'E1= # comment\nE2="C:\\\\new"\nE3="a\\nb"\nE4=x#y\n' > "$D9/lines.env"
+check "051: .env comment after =, escapes" test \
+  "$(s9 run -e "$D9/lines.env" -- sh -c 'printf "[%s][%s][%s][%s]" "$E1" "$E2" "$E3" "$E4"')" = '[][C:\new][a
+b][x#y]'
+printf 'E5="\n' > "$D9/quote.env"
+check "051: a single quote mark is an error" bash -c '[[ $1 == *"unclosed quote"* ]]' _ "$(s9 run -e "$D9/quote.env" -- true 2>&1)"
+
+# non-ASCII and hex-like values of the file keychain
+printf 'пароль-ü' | s9 set N_RU 2>/dev/null
+check "051: get of a non-ASCII value" test "$(s9 get N_RU)" = 'пароль-ü'
+s9 note N_RU 'comment ü' 2>/dev/null
+check "051: note keeps a non-ASCII value" test "$(s9 get N_RU)" = 'пароль-ü'
+s9 mv N_RU N_RU2 2>/dev/null
+check "051: mv keeps a non-ASCII value" test "$(s9 get N_RU2)" = 'пароль-ü'
+printf '0xD0BF  "x' | s9 set N_HEX 2>/dev/null
+check "051: a value that looks like the hex form stays" test "$(s9 get N_HEX)" = '0xD0BF  "x'
+printf 'd0bf' | s9 set N_HEX 2>/dev/null
+check "051: a hex value stays hex" test "$(s9 get N_HEX)" = d0bf
+
+# names and arguments
+check "051: internal names are refused" bash -c '[[ $1 == *"reserved name"* && $2 == *"reserved name"* ]]' _ \
+  "$(echo x | s9 set __secret-cli.policy 2>&1)" "$(s9 rm __secret-cli.policy 2>&1)"
+out="$(echo new | s9 set N_ONE -c 'a comment' 2>&1)"; rc=$?
+check "051: set refuses options after NAME" bash -c '[ "$1" -ne 0 ] && [ "$2" = fict-value-one ]' _ "$rc" "$(s9 get N_ONE)"
+check "051: note refuses extra words" bash -c '! "$@"' _ env SECRET_KEYCHAIN="$KC9" "$SECRET" note N_ONE two words
+
+# cookie import over a secret that is not a jar
+jar9="$(printf '# Netscape HTTP Cookie File\nshop.test\tFALSE\t/\tTRUE\t0\tsid\tfict-cookie-9')"
+out="$(printf '%s\n' "$jar9" | s9 cookie import --as N_ONE 2>&1)"; rc=$?
+check "051: cookie import keeps a secret that is not a jar" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"not a cookie jar"* ]] && [ "$3" = fict-value-one ]' _ "$rc" "$out" "$(s9 get N_ONE)"
+echo x | s9 set -x 2035-01-01 N_JAR 2>/dev/null
+printf '%s\n' "$jar9" | s9 cookie import --replace --as N_JAR >/dev/null 2>&1
+check "051: a session-only jar has its new comment and no date" bash -c 'grep -qE "^N_JAR +cookie jar shop.test" <<< "$1"' _ "$(s9 ls -l)"
+b9="$(s9 get N_JAR)"
+out="$(s9 run --mask --cookie-jar N_JAR -- sh -c "echo '$b9'" 2>&1)"
+check "051: the mask covers the text of the jar" test "$out" = '***'
+
+# a failed listing is not an empty store: the stub of security fails for dump-keychain only
+mkdir -p "$D9/bin"
+printf '#!/bin/sh\n[ "$1" != dump-keychain ] || exit 1\nexec /usr/bin/security "$@"\n' > "$D9/bin/security"; chmod +x "$D9/bin/security"
+echo precious > "$D9/old.enc"
+out="$(echo 'backup password 9' | PATH="$D9/bin:$PATH" s9 export -f --pass-stdin "$D9/old.enc" 2>&1)"; rc=$?
+check "051: export with a failed listing keeps the old backup" bash -c '[ "$1" -ne 0 ] && [[ $2 == *"cannot list"* ]] && [ "$(cat "$3")" = precious ]' _ "$rc" "$out" "$D9/old.enc"
+check "051: ls with a failed listing fails" bash -c '! "$@"' _ env PATH="$D9/bin:$PATH" SECRET_KEYCHAIN="$KC9" SECRET_AUTH_HELPER="$D9/none" "$SECRET" ls
+
+# export during a change by another process: the stub removes N_ONE after the first listing
+printf '#!/bin/sh\n/usr/bin/security "$@"; rc=$?\n[ "$1" != dump-keychain ] || [ -e "%s/gone" ] || { : > "%s/gone"; /usr/bin/security delete-generic-password -a secret-cli -s N_ONE "%s" >/dev/null 2>&1; }\nexit $rc\n' "$D9" "$D9" "$KC9" > "$D9/bin/security"
+out="$(echo 'backup password 9' | PATH="$D9/bin:$PATH" s9 export -f --pass-stdin "$D9/old.enc" 2>&1)"; rc=$?
+check "051: export stops when a secret goes away meanwhile" bash -c '[ "$1" -ne 0 ] && [ -e "$2/gone" ] && [ "$(cat "$2/old.enc")" = precious ]' _ "$rc" "$D9"
+
+# a refused read of an item of the helper, without the policy (a stub in place of the helper)
+printf '#!/bin/sh\ncase "$1" in\n  owner) shift 2; for n in "$@"; do [ "$n" = N_ONE ] && echo mine || echo foreign; done ;;\n  status) echo unlocked ;;\n  read) echo "not confirmed" >&2; exit 5 ;;\n  *) exit 1 ;;\nesac\n' > "$D9/helper"; chmod +x "$D9/helper"
+echo fict-value-one | s9 set N_ONE 2>/dev/null
+out="$(SECRET_KEYCHAIN="$KC9" SECRET_AUTH_HELPER="$D9/helper" "$SECRET" mv N_ONE N_GONE 2>&1)"; rc=$?
+check "051: mv with a refused read keeps the secret" bash -c '[ "$1" -ne 0 ] && [ "$2" = fict-value-one ] && [ -z "$3" ]' _ "$rc" "$(s9 get N_ONE)" "$(s9 get N_GONE 2>/dev/null)"
+security delete-keychain "$KC9" 2>/dev/null
 
 # --- 012: SecretBar. Parse of command output (--selftest); binary without entitlements and without keychain calls
 APP_SUM="$(cat "$ROOT"/app/SecretBar/*.swift "$ROOT/app/SecretBar.xcodeproj/project.pbxproj" "$ROOT"/app/SecretBar/Assets.xcassets/AppIcon.appiconset/Contents.json "$ROOT/app/SecretBar/Localizable.xcstrings" "$ROOT/app/SecretBar/Info.plist" | shasum -a 256 | cut -d' ' -f1)"
