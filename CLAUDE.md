@@ -11,6 +11,8 @@ imports them into `~/.claude/CLAUDE.md`.
 - Tick a task only after you check the code. A manual check gets a date in `tasks.md`.
 - Run `tests/run.sh` before each commit. All checks must pass. The tests use a temporary
   keychain and a test build of the helpers. They do not touch the real store.
+- `tests/coverage.sh` measures the line coverage (Xcode, bash 5 and shfmt). CI compares it with
+  `tests/coverage.min`. Raise the limit when you add tests.
 - Use Conventional Commits.
 
 ## What goes into the repository
