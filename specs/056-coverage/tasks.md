@@ -9,6 +9,8 @@
 - [x] T007 Two runs agree; a removed test makes the script red (SC-001, SC-002)
 - [x] T008 The links of Passwords: an own temporary file for each process, no write without a link
       (FR-007). This was also the cause of the unstable check "names cache: updated by rm"
+- [ ] T010 `secret passwords` on macOS 15: the path of the temporary folder was read after its memory was
+      free, so the browser never started (FR-008). The new tests found it in CI
 - [ ] T009 The first run of the job `coverage` on GitHub, then the owner decides if it is required
 
 ## Results, 2027-01-01

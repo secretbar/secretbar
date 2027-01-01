@@ -23,6 +23,8 @@ of bash lines with a DEBUG trap was wrong, so there is no number. New code witho
 - **FR-007** The tests do not change a file of the real install. Found during this work: `secret rm`
   in the tests rewrote the links file of the user, and commands at the same time could empty it.
   The command gets a safe rewrite, and `tests/run.sh` fails when such a file changes.
+- **FR-008** `secret passwords` makes its temporary folder with each supported Swift. Found by the
+  new tests: on macOS 15 the path was empty and the command failed.
 
 ## Out of scope
 
