@@ -274,7 +274,16 @@ check "046: forget removes the link" bash -c "! '$SECRET' passwords ls | grep -q
 check "046: forget of an unknown name fails" bash -c "! '$SECRET' passwords forget P_NOPE 2>/dev/null"
 check "046: __passwords-code with SECRET_NO_DIALOG fails" bash -c "! '$SECRET' __passwords-code push P_A </dev/null 2>/dev/null"
 check "046: __passwords-code gives the test code" test "$(SECRET_PASSWORDS_CODE=654321 s __passwords-code push P_A </dev/null)" = 654321
-unset SECRET_PASSWORDS_LINKS
+# 056: commands at the same time keep the links of the other secrets
+for i in 1 2 3 4 5 6 7 8; do printf 'P_K%s\tshop.test\tkeep\n' "$i"; done > "$SECRET_PASSWORDS_LINKS"
+ino="$(stat -f %i "$SECRET_PASSWORDS_LINKS")"
+echo v | s set P_R0 2>/dev/null; s rm P_R0 2>/dev/null
+check "056: rm of a secret without a link does not write the links" test "$(stat -f %i "$SECRET_PASSWORDS_LINKS")" = "$ino"
+for i in 1 2 3 4 5 6; do echo v | s set "P_R$i" 2>/dev/null; printf 'P_R%s\tshop.test\tgo\n' "$i" >> "$SECRET_PASSWORDS_LINKS"; done
+for i in 1 2 3 4 5 6; do s rm "P_R$i" 2>/dev/null & done; wait
+check "056: rm at the same time keeps the other links" test "$(grep -c '^P_K[1-8].shop.test.keep$' "$SECRET_PASSWORDS_LINKS")" = 8
+check "056: no temporary file stays" bash -c '[ -z "$(ls "$1".* 2>/dev/null)" ]' _ "$SECRET_PASSWORDS_LINKS"
+rm -f "$SECRET_PASSWORDS_LINKS"
 check "046: the key of the extension gives the ID that the native host allows" \
   test "$(perl -MJSON::PP -0 -ne 'print decode_json($_)->{key}' "$ROOT/helper/passwords/extension/manifest.json" | openssl base64 -d -A | shasum -a 256 | cut -c1-32 | tr 0-9a-f a-p)" = pejdijmoenmkgeppbflobdenhhabjlaj
 check "046: the extension asks only for nativeMessaging" test "$(perl -MJSON::PP -0 -ne 'print join ",", @{decode_json($_)->{permissions}}' "$ROOT/helper/passwords/extension/manifest.json")" = nativeMessaging
