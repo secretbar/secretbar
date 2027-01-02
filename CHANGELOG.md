@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.14.0](https://github.com/secretbar/secretbar/compare/v1.13.1...v1.14.0) (2027-01-01)
+
+
+### Features
+
+* use the open Safari tab through Apple Events ([2cf5617](https://github.com/secretbar/secretbar/commit/2cf56170fb4df9cdc207d04471680517faf8a61e))
+* use the open Safari tab through Apple Events ([4c20256](https://github.com/secretbar/secretbar/commit/4c20256f9ca514c1a5feebff57d2ab3b9bfe393a))
+
+
+### Bug Fixes
+
+* **app:** do not overwrite a secret, show the real access state ([5ca96f8](https://github.com/secretbar/secretbar/commit/5ca96f8a33c49a75ade597d0f744a8dfa4e48631))
+* **app:** do not overwrite a secret, show the real access state ([38c1982](https://github.com/secretbar/secretbar/commit/38c19820ec3fe40271fa612a9ca77a001b68eee3))
+* do not lose, change or show values by mistake ([f981a7d](https://github.com/secretbar/secretbar/commit/f981a7d9d8ca7f1876c3ad11bcbeda6b0d8871a8))
+* do not lose, change or show values by mistake ([145e4bc](https://github.com/secretbar/secretbar/commit/145e4bcfcc5d4b6d787847a936bd5da3711799bd))
+* keep the store and its agent safe in bad conditions ([5970cca](https://github.com/secretbar/secretbar/commit/5970cca43400b645c0191a736d21893960b971c0))
+* keep the store and its agent safe in bad conditions ([9fb538c](https://github.com/secretbar/secretbar/commit/9fb538c7e771c092d7214c3465d117a1ba14a96d))
+* make the hook, installer, extension and bridge fail safely ([bfdfe83](https://github.com/secretbar/secretbar/commit/bfdfe833ceb9beca0ca39b5c4cda9f65c1e278e7))
+* make the hook, installer, extension and bridge fail safely ([8a21138](https://github.com/secretbar/secretbar/commit/8a211389d48baa3a97bb8f797ac21468451611e1))
+
 ## [1.13.1](https://github.com/secretbar/secretbar/compare/v1.13.0...v1.13.1) (2026-12-16)
 
 
