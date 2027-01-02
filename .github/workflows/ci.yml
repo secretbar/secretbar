@@ -72,7 +72,10 @@ jobs:
       - name: Safari extension
         run: app/extension/build.sh "$RUNNER_TEMP/ext"
 
+  # Not for a push to main: a release waits for all jobs of that run, and this job only measures.
+  # A missing macOS machine for it stopped a release on 2027-01-02.
   coverage:
+    if: github.event_name != 'push'
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
