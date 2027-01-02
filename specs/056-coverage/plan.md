@@ -10,4 +10,5 @@
 - The trace holds only the line number and the command of fictional test data. It is deleted at the end.
 - A substitution on several lines gets wrong line numbers from bash 5.3, so its commands are not
   counted (5 places in `bin/secret`).
-- CI: the job `coverage` on macos-26. It is not a required check until the owner adds it.
+- CI: the job `coverage` on macos-26, for pull requests and manual runs. It is not a required check
+  until the owner adds it. A push to `main` does not run it: a release would wait for it too.
