@@ -305,7 +305,7 @@ secret cookie pull shop.example --all --tab --as SHOP_JAR              # ещё 
 | `secret has NAME` | код 0, если секрет есть; ничего не печатает |
 | `secret get NAME` | напечатать значение |
 | `secret copy NAME [SECONDS]` | в буфер обмена; через SECONDS (по умолчанию 30) буфер очищается, если в нём то же значение |
-| `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | записать значение в GitHub Actions secret GH_NAME (по умолчанию NAME) через `gh secret set`. Каждую отправку человек подтверждает в окне. Флаги идут в `gh` без изменений, `-b` и `-f` запрещены |
+| `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | записать значение в GitHub Actions secret GH_NAME (по умолчанию NAME) через `gh secret set`. Каждую отправку человек подтверждает в окне. Флаги идут в `gh` без изменений, `-b` и `-f` запрещены. Без `-R`, `-o` и `-u` значение идёт в репозиторий текущей папки, окно его показывает |
 | `secret passwords push NAME [--site SITE --user USER]` \| `push --all` | положить значение в «Пароли»: создать запись SITE и USER или сменить её пароль. Связь NAME → SITE, USER хранится в `~/.local/state/secret/passwords` (права 600), потом хватает NAME. Каждый запуск просит код, который показывает macOS |
 | `secret passwords status [NAME...]` | сравнить с «Паролями»: `in sync`, `differs` или `missing`; код выхода 1, если не всё совпадает. Без NAME — все связи |
 | `secret passwords pull NAME [--site SITE --user USER]` | сохранить пароль SITE и USER из «Паролей» как NAME |

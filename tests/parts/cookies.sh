@@ -225,6 +225,14 @@ SH
   b64_u="$(s get LJ_A)"
   s run --cookie-jar LJ_A -- true >/dev/null 2>&1
   check "030: without --update the secret is not changed" test "$(s get LJ_A)" = "$b64_u"
+  # 057: another command changes the jar while CMD runs
+  jar57() { printf '# Netscape HTTP Cookie File\n'; for c in "$@"; do printf '.shop.test\tTRUE\t/\tFALSE\t0\t%s\t%s\n' "${c%%=*}" "${c#*=}"; done; }
+  jar57 keep=k1 mine=m1 other=o1 gone=g1 theirs=t1 | base64 | tr -d '\n' | s set J_57 2>/dev/null
+  jar57 keep=k1 mine=m2 other=o1 fresh=f1 theirs=t1 > "$TMP/j57.cmd"
+  jar57 keep=k1 mine=m1 other=o2 gone=g1 added=a1 | base64 | tr -d '\n' > "$TMP/j57.now"
+  s run --cookie-jar J_57 --update -- bash -c 'cat "$1" > "$SECRET_COOKIE_JAR"; "$3" set J_57 < "$2"' _ "$TMP/j57.cmd" "$TMP/j57.now" "$SECRET" >/dev/null 2>&1
+  out="$(s get J_57 | base64 -D | awk -F'\t' 'NF == 7 { print $6 "=" $7 }' | sort | tr '\n' ' ')"
+  check "057: --update: both commands keep their changes" test "$out" = 'added=a1 fresh=f1 keep=k1 mine=m2 other=o2 '
   check "030: --update needs --cookie-jar" bash -c "! '$SECRET' run --update LJ_A -- true 2>/dev/null"
   check "030: --cookie-jar of a missing secret fails" bash -c "! '$SECRET' run --cookie-jar LJ_NOPE -- true 2>/dev/null"
   check "030: --cookie-jar with a secret: both in one run" test "$(s run --mask --cookie-jar LJ_A T_B -- sh -c 'test -f "$SECRET_COOKIE_JAR" && echo "$T_B"' 2>/dev/null)" = '***'
@@ -451,6 +459,8 @@ EOF
   check "050: fetch: the log has no query" bash -c "tail -1 '$SECRET_LOG' | cut -f2,4,5 | grep -qx 'safari	-	GET shop.test/api/orders'"
   printf '{"a":"é"}' | sf '' safari fetch --site shop.test -H 'Content-Type: application/json' -H 'X-Csrf: a:b' --data-stdin /api/orders
   check "050: fetch: a body means POST, headers go along" sf_req 'exit !($d->{method} eq "POST" && $d->{body} eq "{\"a\":\"\x{e9}\"}" && $d->{headers}{"Content-Type"} eq "application/json" && $d->{headers}{"X-Csrf"} eq "a:b")'
+  printf 'a\n\n' | sf '' safari fetch --site shop.test --data-stdin /api/orders
+  check "057: fetch: the line breaks at the end stay" sf_req 'exit !($d->{body} eq "a\n\n")'
   sf ',"status":403' safari fetch --site shop.test /api; rc=$?
   check "050: fetch: 403 gives the body and exit 1" bash -c "[ $rc = 1 ] && [ -s '$SF/out' ] && grep -q 'HTTP 403' '$SF/err'"
   sf ',"to":"https://shop.test/login?next=1"' safari fetch --site shop.test /api

@@ -307,7 +307,7 @@ secret cookie pull shop.example --all --tab --as SHOP_JAR              # also se
 | `secret has NAME` | exit 0 if the secret exists; prints nothing |
 | `secret get NAME` | print the value |
 | `secret copy NAME [SECONDS]` | to the clipboard; after SECONDS (default 30) the clipboard is cleared if it still holds the value |
-| `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | store the value as the GitHub Actions secret GH_NAME (default NAME) through `gh secret set`. A human confirms each push in a dialog. Flags go to `gh` unchanged; `-b` and `-f` are refused |
+| `secret gh NAME [GH_NAME] [-R OWNER/REPO] [-e ENV] [-o ORG [-v VISIBILITY]]` | store the value as the GitHub Actions secret GH_NAME (default NAME) through `gh secret set`. A human confirms each push in a dialog. Flags go to `gh` unchanged; `-b` and `-f` are refused. Without `-R`, `-o` or `-u` the value goes to the repository of the folder, and the dialog shows it |
 | `secret passwords push NAME [--site SITE --user USER]` \| `push --all` | put the value into the Passwords app: create the item of SITE and USER or change its password. The link NAME → SITE, USER goes to `~/.local/state/secret/passwords` (mode 600), so later NAME is enough. Each run asks for the code that macOS shows |
 | `secret passwords status [NAME...]` | compare with Passwords: `in sync`, `differs` or `missing`; exit 1 if not all are in sync. No NAME: all links |
 | `secret passwords pull NAME [--site SITE --user USER]` | store the password of SITE and USER from Passwords as NAME |

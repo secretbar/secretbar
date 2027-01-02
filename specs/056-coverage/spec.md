@@ -1,6 +1,6 @@
 # Spec: measured test coverage with a limit in CI
 
-**Status:** done, except T009. **Created:** 2027-01-01
+**Status:** done. **Created:** 2027-01-01
 
 ## Problem
 

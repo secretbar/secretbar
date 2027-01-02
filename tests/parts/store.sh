@@ -108,6 +108,10 @@ else
   sv rm V_IMP_X 2>/dev/null; sv rm V_IMP_Y 2>/dev/null
   check "017: touchid off is refused" bash -c "$SV; ! sv touchid off"
   check "017: grace over 3600 is refused" bash -c "$SV; ! sv touchid grace 4000"
+  # shellcheck disable=SC2016
+  printf '#!/bin/bash\n[ "$1" != kind ] || echo test\n[ "$1" != lock ]\n' > "$TMP/bad-helper"; chmod +x "$TMP/bad-helper"
+  out="$(SECRET_KEYCHAIN="$KC5" SECRET_VAULT_HELPER="$TMP/bad-helper" SECRET_STORE_MODE="$TMP/v-mode" "$SECRET" lock 2>&1)"; rc=$?
+  check "057: lock with a helper that fails is an error" bash -c '[ "$1" != 0 ] && [[ "$2" == "secret: not locked: "* ]]' _ "$rc" "$out"
   check "017: unlock and init do nothing" bash -c "$SV; sv unlock && sv init"
 
   sv touchid grace 0 2>/dev/null
