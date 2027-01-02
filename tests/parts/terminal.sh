@@ -56,6 +56,8 @@ tty_ "$TRICKY" -- "$SECRET" set KN_T 2>"$TMP/tty"; rc=$?
 check "056: set: a hidden value from the terminal, exact" test "$(s get KN_T)" = "$TRICKY"
 check "056: set: the terminal does not show it" bash -c '[ "$1" = 0 ] && grep -q "Value for KN_T" "$2" && ! grep -q "p@ss" "$2"' _ $rc "$TMP/tty"
 
+tty_ '  two spaces  ' -- "$SECRET" set KN_SP 2>/dev/null
+check "057: hidden input keeps the spaces at the ends" test "$(s get KN_SP)" = '  two spaces  '
 tty_ 'backup-pass-one' 'backup-pass-two' -- "$SECRET" export "$TMP/tty.bak" 2>"$TMP/tty"; rc=$?
 check "056: export: different backup passwords write no file" bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && [ ! -e "$2.tmp" ]' _ $rc "$TMP/tty.bak"
 tty_ 'short' 'short' -- "$SECRET" export "$TMP/tty.bak" 2>/dev/null; rc=$?

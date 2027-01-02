@@ -209,6 +209,71 @@ check "021: gh: bad GH_NAME rejected" bash -c "! SECRET_GH='$TMP/gh' SECRET_CONF
 check "021: gh: missing NAME" bash -c "! SECRET_GH='$TMP/gh' SECRET_CONFIRM=yes '$SECRET' gh G_NOPE 2>/dev/null"
 check "021: gh: no gh, clear error" bash -c "SECRET_GH='$TMP/no-gh' SECRET_CONFIRM=yes '$SECRET' gh G_A 2>&1 | grep -q 'gh not found'"
 
+# 057: short flags in one word, the repository of the folder
+cat > "$TMP/gh57" <<EOF
+#!/bin/bash
+if [ "\$1" = repo ]; then [ -z "\${GH57_NONE:-}" ] || exit 1; echo "\${GH57_URL:-https://github.com/shop/web}"; exit; fi
+printf '%s\n' "\$*" > '$TMP/gh-args'
+cat > '$TMP/gh-in'
+EOF
+chmod +x "$TMP/gh57"
+gh57() { rm -f "$TMP/gh-args" "$TMP/gh-in"; SECRET_GH="$TMP/gh57" SECRET_CONFIRM=yes s gh "$@" 2>&1; }
+for a in -bfake -ffake.env -ubfake -uffake.env; do
+  out="$(gh57 G_A -R o/r "$a")"; rc=$?
+  check "057: gh: $a rejected, its text is not shown" bash -c '[ "$1" != 0 ] && [[ "$2" != *fake* ]] && [ ! -e "$3" ]' _ "$rc" "$out" "$TMP/gh-in"
+done
+out="$(gh57 G_A -e prod)"
+check "057: gh: no -R: the repository of the folder is shown" test "$out" = 'sent: G_A -> G_A (-e prod -R shop/web)'
+check "057: gh: no -R: gh gets the same repository" test "$(cat "$TMP/gh-args")" = 'secret set G_A -e prod -R shop/web'
+check "057: gh: no -R: the value arrives" test "$(cat "$TMP/gh-in")" = gh-value-1
+GH_REPO=shop/other gh57 G_A >/dev/null
+check "057: gh: GH_REPO goes first" test "$(cat "$TMP/gh-args")" = 'secret set G_A -R shop/other'
+GH57_URL=https://git.shop.test/shop/web gh57 G_A >/dev/null
+check "057: gh: another host stays in the name" test "$(cat "$TMP/gh-args")" = 'secret set G_A -R git.shop.test/shop/web'
+gh57 G_A -e -R >/dev/null
+check "057: gh: the value of a flag is not a target" test "$(cat "$TMP/gh-args")" = 'secret set G_A -e -R -R shop/web'
+for a in '-o shop' '-oshop' '--org=shop' '-u' '--repo=o/r'; do
+  # shellcheck disable=SC2086
+  gh57 G_A $a >/dev/null
+  check "057: gh: $a is a target" test "$(cat "$TMP/gh-args")" = "secret set G_A $a"
+done
+out="$(GH57_NONE=1 gh57 G_A)"; rc=$?
+check "057: gh: no repository: an error, no push" bash -c '[ "$1" != 0 ] && [[ "$2" == *"add -R OWNER/REPO"* ]] && [ ! -e "$3" ]' _ "$rc" "$out" "$TMP/gh-in"
+
+# --- 057: small defects
+check "057: gen: a length with a zero in front" bash -c '"$1" gen -l 032 Z_LEN 2>/dev/null && [ "$("$1" get Z_LEN | tr -d "\n" | wc -c)" -eq 32 ]' _ "$SECRET"
+check "057: gen: 09 is a number, not an error of bash" test "$(s gen -l 09 Z_LEN9 2>&1)" = 'generated: Z_LEN9 (9 chars)'
+check "057: log: -n needs a number" bash -c '[[ "$("$1" log -n 2>&1)" == "secret: -n needs a number of lines" && "$("$1" log -n x 2>&1)" == "secret: -n needs"* ]]' _ "$SECRET"
+mkdir -p "$TMP/dbin"
+printf '#!/bin/bash\n[ "$*" != +%%Y-%%m-%%d ] || { echo 2027-03-29; exit; }\nexec /bin/date "$@"\n' > "$TMP/dbin/date"
+chmod +x "$TMP/dbin/date"
+echo v | s set -x 2027-03-28 Z_DST 2>/dev/null
+out="$(TZ=Europe/Berlin PATH="$TMP/dbin:$PATH" s run Z_DST -- true 2>&1)"
+check "057: expired yesterday, and that day had 23 hours" test "$out" = 'secret: warning: Z_DST expired on 2027-03-28'
+
+# a masked run: signals, stdin, programs
+"$SECRET" run --mask T_B -- sh -c 'echo $$ > "$1"; echo up; exec sleep 30' _ "$TMP/r57.pid" > "$TMP/r57.out" 2>&1 &
+p=$!
+for _ in $(seq 100); do [ ! -s "$TMP/r57.pid" ] || break; sleep 0.05; done
+kill -TERM "$p"; wait "$p" 2>/dev/null; rc=$?
+check "057: run --mask: SIGTERM ends with 143" test "$rc" = 143
+check "057: run --mask: SIGTERM reaches the command" bash -c '[ -s "$1" ] && ! kill -0 "$(cat "$1")" 2>/dev/null' _ "$TMP/r57.pid"
+check "057: run --mask: nothing else in the output" test "$(cat "$TMP/r57.out")" = up
+"$SECRET" run --mask T_B -- perl -e '$SIG{TERM} = sub { print "got $ENV{T_B}\n"; exit 7 }; open F, ">", $ARGV[0]; print F $$; close F; sleep 1 for 1..30' "$TMP/r57b.pid" > "$TMP/r57.out" 2>&1 &
+p=$!
+for _ in $(seq 100); do [ ! -s "$TMP/r57b.pid" ] || break; sleep 0.05; done
+kill -TERM "$p"; wait "$p" 2>/dev/null; rc=$?
+check "057: run --mask: the last output of the command is masked, its code stays" test "$rc $(cat "$TMP/r57.out")" = '7 got ***'
+out="$(s run --mask T_B -- perl -e '$| = 1; print "a"; kill INT => $$; sleep 2; print "b"' 2>/dev/null)"; rc=$?
+check "057: run --mask: Ctrl-C works in the command" test "$rc $out" = '130 a'
+check "057: run --mask: stdin goes to the command" test "$(printf 'in-57' | s run --mask T_B -- cat)" = in-57
+# shellcheck disable=SC2016
+printf 'echo "$1 $T_B"\n' > "$TMP/noshebang"; chmod +x "$TMP/noshebang"
+check "057: run --mask: a script without #!" test "$(s run --mask T_B -- "$TMP/noshebang" x 2>&1)" = 'x ***'
+s run --mask T_B -- "$TMP/none57" >/dev/null 2>&1; rc=$?
+check "057: run --mask: no such command: 127" test "$rc" = 127
+check "057: run --mask: no variable of the script stays" bash -c '! "$1" run --mask T_B -- env | grep -q SECRET__' _ "$SECRET"
+
 # --- 046: passwords (the helper is a script; the code of macOS is an answer from a variable)
 cat > "$TMP/pwh" <<EOF2
 #!/bin/bash
@@ -283,6 +348,10 @@ for i in 1 2 3 4 5 6; do echo v | s set "P_R$i" 2>/dev/null; printf 'P_R%s\tshop
 for i in 1 2 3 4 5 6; do s rm "P_R$i" 2>/dev/null & done; wait
 check "056: rm at the same time keeps the other links" test "$(grep -c '^P_K[1-8].shop.test.keep$' "$SECRET_PASSWORDS_LINKS")" = 8
 check "056: no temporary file stays" bash -c '[ -z "$(ls "$1".* 2>/dev/null)" ]' _ "$SECRET_PASSWORDS_LINKS"
+echo v | s set P_NL 2>/dev/null
+s mv -f P_NL P_K1 2>/dev/null
+check "057: mv -f: the link of the replaced secret is gone" test "$(grep -c '^P_K1.' "$SECRET_PASSWORDS_LINKS")" = 0
+check "057: mv -f: the other links stay" test "$(grep -c '^P_K[2-8].' "$SECRET_PASSWORDS_LINKS")" = 7
 rm -f "$SECRET_PASSWORDS_LINKS"
 check "046: the key of the extension gives the ID that the native host allows" \
   test "$(perl -MJSON::PP -0 -ne 'print decode_json($_)->{key}' "$ROOT/helper/passwords/extension/manifest.json" | openssl base64 -d -A | shasum -a 256 | cut -c1-32 | tr 0-9a-f a-p)" = pejdijmoenmkgeppbflobdenhhabjlaj
