@@ -1,0 +1,24 @@
+# The lowest permitted line coverage of each file, in percent (056). tests/coverage.sh compares.
+# About one point below the measured value: systems differ a little. Raise a value when tests are
+# added. Lower one only with a reason in the commit. The windows of the app need a person: 0 there.
+95 bin/secret
+91 install.sh
+99 hooks/install-claude.sh
+99 hooks/claude-pretooluse.sh
+27 app/SecretBar/Dialog.swift
+0 app/SecretBar/Intents.swift
+2 app/SecretBar/MainWindow.swift
+52 app/SecretBar/Model.swift
+9 app/SecretBar/Notifications.swift
+0 app/SecretBar/QuickPanel.swift
+4 app/SecretBar/SecretBarApp.swift
+0 app/SecretBar/Settings.swift
+0 app/SecretBar/Snapshot.swift
+0 app/SecretBar/Views.swift
+0 app/SecretBar/Watcher.swift
+96 helper/bridge/main.swift
+96 helper/cookies/main.swift
+95 helper/passwords/main.swift
+94 helper/secret-auth.swift
+93 helper/store/main.swift
+67 total

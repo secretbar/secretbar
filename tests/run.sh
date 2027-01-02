@@ -13,6 +13,11 @@ broken=0
 have_swift=0; ! swiftc --version >/dev/null 2>&1 || have_swift=1
 have_xcode=0; ! xcodebuild -version >/dev/null 2>&1 || have_xcode=1
 
+# 056: the tests must not change the files of the real install. access.log, agent.log and names are
+# not in the list: the user can work with secret during the tests.
+real_state() { ( cd "$HOME/.local/state/secret" 2>/dev/null && stat -f '%N %i %z %m' passwords store bridge.json touchid-ok 2>/dev/null ); }
+state0="$(real_state)"
+
 # A build error is a failure. Before 053 it only skipped the checks, and the result was green.
 build() {
   local name="$1"; shift
@@ -81,6 +86,10 @@ for p in "${parts[@]}"; do
     echo "FAIL  $p.sh stopped before its end"; broken=$((broken + 1))
   fi
 done
+
+if [ "$(real_state)" != "$state0" ]; then
+  echo "FAIL  the tests changed a file in ~/.local/state/secret"; broken=$((broken + 1))
+fi
 
 # With the tools here, only these checks can be skipped: 015 needs the installed app, 033 needs macOS 26.
 if [ $have_swift -eq 1 ] && [ $have_xcode -eq 1 ]; then

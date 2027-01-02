@@ -111,6 +111,11 @@ func findBrowser() throws -> Browser {
         if list.isEmpty { throw Failure(3, "SECRET_PASSWORDS_BROWSER=\(want) is not an accepted browser") }
     }
     #if SECRET_TEST
+    // 056: a script in place of the browser, no signature check. Not in a release build.
+    if let exe = env["SECRET_PASSWORDS_TEST_BROWSER"] {
+        let url = URL(fileURLWithPath: exe)
+        return Browser(id: "test", app: url, executable: url)
+    }
     if let app = env["SECRET_PASSWORDS_TEST_APP"] {
         let url = URL(fileURLWithPath: app)
         for b in list where signedAs(url, id: b.id, team: b.team) {
@@ -163,8 +168,10 @@ func cleanup() {
 
 func makeProfile(extensionDir: String, host: String) throws -> (profile: String, ext: String) {
     var template = Array((NSTemporaryDirectory() + "secret-passwords.XXXXXX").utf8CString)
-    guard let p = mkdtemp(&template) else { throw Failure(1, "cannot make a temporary directory") }
-    let dir = String(cString: p)
+    // 056: the pointer of mkdtemp is valid only inside the call. Read after it, the Swift of
+    // macOS 15 gave an empty path.
+    let made = template.withUnsafeMutableBufferPointer { b in mkdtemp(b.baseAddress!).map { String(cString: $0) } }
+    guard let dir = made, !dir.isEmpty else { throw Failure(1, "cannot make a temporary directory") }
     workDir = dir
     let fm = FileManager.default
     let ext = dir + "/extension", profile = dir + "/profile"

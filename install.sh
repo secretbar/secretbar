@@ -180,8 +180,9 @@ install_app() {
   [ "$dest" = "$other" ] || rm -rf "$other"
 }
 
-dest="/Applications/SecretBar.app"
-[ -w /Applications ] || dest="$HOME/Applications/SecretBar.app"
+apps=/Applications
+[ -w "$apps" ] || apps="$HOME/Applications"
+dest="$apps/SecretBar.app"
 if [ $app -eq 1 ] || [ -d "$dest" ] || [ -d "$HOME/Applications/SecretBar.app" ]; then
   sum="$("$root/app/build.sh" --hash)" || sum=""
   if [ -d "$root/build/SecretBar.app" ] && [ "$(cat "$root/build/SecretBar.src-sha256" 2>/dev/null)" = "$sum" ] \
@@ -198,8 +199,7 @@ fi
 
 # SecretBarCookies (030): the Safari extension app. Safari lists the extension only after its
 # container app has run once, so this opens it. The user enables it and grants per-site access.
-extdest="/Applications/SecretBarCookies.app"
-[ -w /Applications ] || extdest="$HOME/Applications/SecretBarCookies.app"
+extdest="$apps/SecretBarCookies.app"
 if [ $app -eq 1 ] || [ -d "$extdest" ] || [ -d "$HOME/Applications/SecretBarCookies.app" ]; then
   sum="$("$root/app/extension/build.sh" --hash)" || sum=""
   if [ -d "$root/build/SecretBarCookies.app" ] && [ "$(cat "$root/build/SecretBarCookies.src-sha256" 2>/dev/null)" = "$sum" ] \

@@ -12,6 +12,8 @@ TMP="$(mktemp -d)"
 export SECRET_KEYCHAIN="$TMP/test.keychain-db"
 export SECRET_LOG="$TMP/access.log"
 export SECRET_NAMES_CACHE="$TMP/names"
+# 056: rm and mv change this file. Without the line the tests changed the links of the user.
+export SECRET_PASSWORDS_LINKS="$TMP/pw-links"
 trap 'security delete-keychain "$SECRET_KEYCHAIN" 2>/dev/null; rm -rf "$TMP"' EXIT
 printf 'create-keychain -p "test" "%s"\n' "$SECRET_KEYCHAIN" | security -i >/dev/null
 

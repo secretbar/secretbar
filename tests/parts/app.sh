@@ -502,6 +502,61 @@ printf '#!/bin/sh\n' > "$IR/build/secret-vault"; chmod +x "$IR/build/secret-vaul
 inst042 0; rc=$?
 check "055: with the store helper the link moves" bash -c '[ "$1" = 0 ] && [ "$(readlink "$2")" = "$3/bin/secret" ]' _ "$rc" "$IR/home/.local/bin/secret" "$IR"
 
+# 056: install.sh --app and --claude-hook, in a temporary folder in place of /Applications
+IN="$TMP/install056"; cp -R "$IR" "$IN"; mkdir -p "$IN/apps" "$IN/hooks"
+sed -i '' "s#^apps=/Applications\$#apps='$IN/apps'#" "$IN/install.sh"
+# no other line may name the real folder: else these tests would change the installed app
+if grep -qxF "apps='$IN/apps'" "$IN/install.sh" && ! grep -v '^ *#' "$IN/install.sh" | sed 's#\$HOME/Applications##g' | grep -q '/Applications'; then
+  for a in SecretBar:app SecretBarCookies:app/extension; do
+    cat > "$IN/${a#*:}/build.sh" <<EOF
+#!/bin/bash
+[ "\$1" != --hash ] || { echo h1; exit 0; }
+[ ! -e "$IN/no-build" ] || exit 1
+echo x >> "$IN/app-builds"
+mkdir -p "\$1/${a%%:*}.app"; echo new > "\$1/${a%%:*}.app/v"; echo h1 > "\$1/${a%%:*}.src-sha256"
+EOF
+  done
+  for h in store:vault cookies:cookies bridge:bridge passwords:passwords; do
+    cat > "$IN/helper/${h%%:*}/build.sh" <<EOF
+#!/bin/bash
+[ "\${BUILD_RC:-0}" = 0 ] || exit "\$BUILD_RC"
+echo ${h#*:} >> "$IN/helper-builds"
+printf '#!/bin/sh\n' > "\$2/secret-${h#*:}"; chmod +x "\$2/secret-${h#*:}"
+shasum -a 256 "$IN/helper/${h%%:*}/main.swift" | cut -d' ' -f1 > "\$2/secret-${h#*:}.src-sha256"
+EOF
+  done
+  printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s/hook-args"\n' "$IN" > "$IN/hooks/install-claude.sh"; chmod +x "$IN/hooks/install-claude.sh"
+  for t in open pkill launchctl; do printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$IN" > "$IN/stub/$t"; chmod +x "$IN/stub/$t"; done
+  printf '#!/bin/bash\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && { shift; printf new > "$1"; chmod +x "$1"; }; shift; done\n' > "$IN/stub/swiftc"
+  inst056() { rc=0; HOME="$IN/home" ZSH_CUSTOM="$IN/home/zsh/custom" PATH="$IN/stub:$PATH" CLAUDE_SETTINGS="$IN/s.json" CLAUDE_MD="$IN/c.md" "$IN/install.sh" "$@" >"$IN/out" 2>&1 || rc=$?; }
+  rm -f "$IN"/build/secret-* "$IN/home/.local/state/secret/store" "$IN/home/.local/bin/secret"
+  mkdir -p "$IN/home/Applications/SecretBar.app" "$IN/home/zsh/custom" "$IN/home/Library/LaunchAgents"
+  echo mine > "$IN/home/.local/bin/secret"
+  touch "$IN/home/Library/LaunchAgents/secretcli.renew.plist"
+  inst056 --app --claude-hook
+  check "056: install --app: both apps are in the folder" bash -c '[ "$1" = 0 ] && grep -qx new "$2/apps/SecretBar.app/v" && grep -qx new "$2/apps/SecretBarCookies.app/v"' _ $rc "$IN"
+  check "056: install --app: the old copy in the home folder goes" test ! -e "$IN/home/Applications/SecretBar.app"
+  check "056: install --app: the apps are opened" bash -c 'grep -qxF "open $1/apps/SecretBar.app" "$1/calls" && grep -qxF "open $1/apps/SecretBarCookies.app" "$1/calls"' _ "$IN"
+  check "056: install --claude-hook: the paths go to the hook installer" test "$(paste -sd'|' "$IN/hook-args")" = "$IN|$IN/s.json|$IN/c.md"
+  check "056: install: an own file with the name secret is kept as .bak" bash -c 'grep -qx mine "$1.bak" && [ -L "$1" ]' _ "$IN/home/.local/bin/secret"
+  check "056: install: the completion is linked" test "$(readlink "$IN/home/zsh/custom/completions/_secret")" = "$IN/completions/_secret"
+  check "056: install: the old LaunchAgent goes" bash -c '[ ! -e "$1/home/Library/LaunchAgents/secretcli.renew.plist" ] && grep -q "^launchctl bootout" "$1/calls"' _ "$IN"
+  : > "$IN/app-builds"; : > "$IN/helper-builds"
+  inst056 --app
+  check "056: install: a second run builds nothing" bash -c '[ "$1" = 0 ] && [ ! -s "$2/app-builds" ] && [ ! -s "$2/helper-builds" ] && [ "$(grep -c "(up to date)" "$2/out")" = 5 ]' _ $rc "$IN"
+  touch "$IN/no-build"; rm "$IN"/build/*.src-sha256
+  BUILD_RC=1 inst056 --app
+  check "056: install: failed builds keep the apps and the helpers" bash -c 'grep -q "^app: build failed" "$1/out" && grep -q "passwords helper: build failed" "$1/out" && grep -qx new "$1/apps/SecretBar.app/v" && [ -x "$1/build/secret-vault" ]' _ "$IN"
+  BUILD_RC=2 inst056
+  check "056: install: no swiftc: each helper says so" test "$(grep -c 'not built, swiftc not found' "$IN/out")" = 4
+  inst056 --nope
+  check "056: install: an unknown option: exit 64" test $rc = 64
+  : > "$IN/helper-builds"; inst056 --renew
+  check "056: install --renew: only the old parts go" bash -c '[ "$1" = 0 ] && [ ! -s "$2" ]' _ $rc "$IN/helper-builds"
+else
+  bad "056: install.sh has one line with /Applications"
+fi
+
 # --- 048: SecretBar finds the command through the first link only (the brew opt link stays)
 if command -v swiftc >/dev/null 2>&1; then
   P8="$TMP/p048"; mkdir -p "$P8/brew/Cellar/secretbar/1.0.0/libexec/bin" "$P8/brew/opt" "$P8/home/.local/bin" "$P8/repo/bin" "$P8/rel/.local/bin"
